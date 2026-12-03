@@ -1,10 +1,12 @@
 import SwiftUI
+import WatchKit
 
 private enum WatchRoute: String, Hashable { case food, water, describe, estimates }
 
 struct WatchHomeView: View {
     @Environment(WatchStore.self) private var store
     @State private var path: [WatchRoute] = []
+    @State private var foodDescription = ""
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -51,13 +53,19 @@ struct WatchHomeView: View {
             .navigationTitle("")
             .navigationDestination(for: WatchRoute.self) { route in
                 switch route {
-                case .food: WatchFoodsView()
+                case .food:
+                    WatchFoodsView { description in
+                        guard path.last == .food else { return }
+                        foodDescription = description
+                        path.append(.describe)
+                    }
                 case .water: WatchWaterView()
-                case .describe: WatchDescribeView()
+                case .describe: WatchDescribeView(description: $foodDescription)
                 case .estimates: WatchEstimatesView()
                 }
             }
             .onOpenURL { url in
+                foodDescription = ""
                 if let route = url.host.flatMap(WatchRoute.init(rawValue:)) { path = [route] }
                 else { path = [] }
             }
@@ -122,6 +130,7 @@ private struct WatchBalanceView: View {
 }
 
 private struct WatchFoodsView: View {
+    let reviewDescription: (String) -> Void
     @Environment(WatchStore.self) private var store
     @State private var query = ""
     @State private var quantityFood: FoodItem?
@@ -131,7 +140,7 @@ private struct WatchFoodsView: View {
 
     var body: some View {
         List {
-            NavigationLink(value: WatchRoute.describe) { Label("Describe food", systemImage: "mic.fill") }
+            WatchFoodDictationButton(title: "Describe food", onTranscript: reviewDescription)
             if foods.isEmpty {
                 Text(query.isEmpty ? "Your saved foods will appear here after syncing with your iPhone." : "No matching foods. Describe it to your agent.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -235,20 +244,61 @@ private struct WatchDrinkingGlass: Shape {
 private struct WatchDescribeView: View {
     @Environment(WatchStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    @State private var description = ""
-    private var text: String { description.trimmingCharacters(in: .whitespacesAndNewlines) }
+    @Binding var description: String
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                TextField("Describe food & portion", text: $description)
-                if !text.isEmpty { Text(text).font(.caption) }
-                Button { store.estimate(text); if store.errorMessage == nil { dismiss() } } label: {
-                    Label("Ask my agent", systemImage: "sparkles")
-                }.buttonStyle(.borderedProminent).disabled(text.isEmpty || text.count > 2000)
-                Text("Use the microphone in text entry to dictate. Review the estimate on your iPhone before logging.")
-                    .font(.caption2).foregroundStyle(.secondary)
+                if !description.isEmpty {
+                    Text(description).font(.caption)
+                    if description.count > 2000 {
+                        Text("Dictate a shorter description to send it.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Button {
+                        store.estimate(description)
+                        if store.errorMessage == nil { dismiss() }
+                    } label: {
+                        Label("Ask my agent", systemImage: "sparkles")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(description.count > 2000)
+                }
+                WatchFoodDictationButton(title: description.isEmpty ? "Describe food" : "Dictate again") {
+                    description = $0
+                }
             }
         }.navigationTitle("New food")
+    }
+}
+
+private struct WatchFoodDictationButton: View {
+    let title: LocalizedStringKey
+    let onTranscript: (String) -> Void
+    @State private var isDictating = false
+    @State private var showUnavailable = false
+
+    var body: some View {
+        Button(action: startDictation) { Label(title, systemImage: "mic.fill") }
+            .disabled(isDictating)
+            .alert("Dictation unavailable", isPresented: $showUnavailable) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Try again in a moment.")
+            }
+    }
+
+    private func startDictation() {
+        guard let controller = WKApplication.shared().visibleInterfaceController else {
+            showUnavailable = true
+            return
+        }
+        isDictating = true
+        controller.presentTextInputController(withSuggestions: nil, allowedInputMode: .plain) { results in
+            isDictating = false
+            let transcript = (results?.first as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let transcript, !transcript.isEmpty { onTranscript(transcript) }
+        }
     }
 }
 
