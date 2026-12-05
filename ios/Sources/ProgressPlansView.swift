@@ -90,7 +90,7 @@ struct ProgressPlansView: View {
             HStack {
                 Text("Calories over time").font(.title3.bold())
                 Spacer()
-                InfoDisclosure(title: "Calories over time", message: "Orange shows logged food within the allowance. Green fills the remaining allowance; red shows food above it. Each bar reaches the allowance or the food total, whichever is higher.\n\nThe average covers the last seven completed calendar days, excluding today, or fewer days if you joined more recently. Remaining and over-allowance days offset each other. The percentage compares their combined remaining or excess calories with their combined allowance. The estimated deficit vs TDEE compares those days’ total logged food with their total resting + active energy, before the plan’s deficit is applied. Intake above TDEE is shown as a surplus. Unlogged food is not included.\n\nAllowance is (resting + active energy) × (1 − your current plan’s deficit percentage). Completed days use their recorded Health resting and active energy; missing resting energy falls back to the recent resting average or your details estimate, and missing active energy counts as zero. Today uses the resting estimate plus active energy so far. Earlier plan changes are not tracked. Food totals include only food logged in 00Food.", sources: HealthSource.energy)
+                InfoDisclosure(title: "Calories over time", message: "Orange shows logged food within the allowance. Green fills the remaining allowance; red shows food above it. Each bar reaches the allowance or the food total, whichever is higher.\n\nThe average covers the last seven completed calendar days, excluding today, or fewer days if you joined more recently. Remaining and over-allowance days offset each other. The percentage compares their combined remaining or excess calories with their combined allowance. The estimated deficit vs TDEE compares those days’ total logged food with their total resting + active energy, before the plan’s deficit is applied. Intake above TDEE is shown as a surplus. Unlogged food is not included.\n\nAllowance is (resting + active energy) × (1 − your current plan’s deficit percentage). Completed days use their recorded Health resting and active energy; missing resting energy falls back to the recent resting average or your details estimate, and missing active energy counts as zero. Today uses the resting estimate plus active energy so far. Earlier plan changes are not tracked. Food totals include only food logged in 00Food." + (calibrateForecasts ? "\n\nCalibrated plan forecast shows the same resulting pace as Developer settings, using the accepted history correction for your selected plan. It assumes you eat your selected allowance; the seven-day deficit above uses actual logged food. The calibrated line appears when sufficient consistent history is available and the correction passes validation. Calorie allowances and logged totals are unchanged." : ""), sources: HealthSource.energy)
             }
             Picker("Period", selection: $calorieHistoryDays) {
                 Text("30 days").tag(30)
@@ -138,6 +138,12 @@ struct ProgressPlansView: View {
                         .font(.subheadline.weight(.medium))
                     Text(average.tdeeLabel)
                         .font(.subheadline.weight(.medium))
+                    if calibrateForecasts,
+                       let calibration = health.forecastCalibration(using: store),
+                       let percent = calibration.projectionDeficitPercent(for: health.representativeBudget(for: profile)) {
+                        Text("Calibrated plan forecast: \(percent.formatted(.number.precision(.fractionLength(1))))% deficit")
+                            .font(.subheadline.weight(.medium))
+                    }
                 }
             } else {
                 Text("No calorie history yet.").foregroundStyle(.secondary)
