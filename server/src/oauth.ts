@@ -250,7 +250,7 @@ export async function beginAuthorization(req: Request, env: Env): Promise<Respon
         <input type="hidden" name="flow" value="${htmlEscape(flowId)}">
         <button class="apple-button">Sign in with Apple</button>
       </form>
-      <details open><summary>Reviewer access</summary>
+      <details><summary>Reviewer access</summary>
         <p>For the dedicated demo account, enter the password supplied in the secure reviewer credentials. No username, Apple account, email code, or additional setup is required.</p>
         <form method="post" action="/auth/review/callback">
           <input type="hidden" name="flow" value="${htmlEscape(flowId)}">

@@ -19,7 +19,7 @@ npm run deploy
 
 Photos are deleted when an estimate is accepted or discarded and when the account is deleted. The lifecycle rule is a backstop: it removes any photo older than 30 days, such as one whose delete failed or one attached to an estimate that was never reviewed. After 30 days such an estimate keeps its description, but its photo is gone.
 
-Install `APPLE_PRIVATE_KEY` and `OAUTH_SIGNING_SECRET` as Wrangler secrets. Never put private key material in `wrangler.toml`, Git, or app code. The Sign in with Apple key must be associated with the app's primary App ID or Apple sign-in group. For MCP web sign-in, register a Services ID with the API host and `https://<API host>/auth/apple/callback` in Apple Developer. `MCP_VERIFIED_CLIENTS` maps exact HTTPS callback addresses to names shown on the consent page. The sample recognizes ChatGPT's stable callback; other callbacks remain marked unverified. The page also shows only the scopes requested by that authorization. An existing food-only connection has no daily or Health access until the daily tools request an upgrade and the user approves it.
+Install `APPLE_PRIVATE_KEY` and `OAUTH_SIGNING_SECRET` as Wrangler secrets. Never put private key material in `wrangler.toml`, Git, or app code. The Sign in with Apple key must be associated with the app's primary App ID or Apple sign-in group. For MCP web sign-in, register a Services ID with the API host and `https://<API host>/auth/apple/callback` in Apple Developer. `MCP_VERIFIED_CLIENTS` maps exact HTTPS callback addresses to names shown on the consent page. The sample recognizes the ChatGPT and Muse callbacks. The page also shows only the scopes requested by that authorization. An existing food-only connection has no daily or Health access until the daily tools request an upgrade and the user approves it.
 
 For local work, use a separate ignored `wrangler.toml` with `PUBLIC_ORIGIN = "http://localhost:8787"`, `workers_dev = true`, and no custom-domain route. Apply `npx wrangler d1 migrations apply 00food --local`, start `npm run dev`, and run `node scripts/smoke-local.mjs` in another terminal. The smoke test inserts disposable local credentials and checks profile saving, idempotent logging, photo upload, MCP photo retrieval, agent proposal, and user acceptance. Native Apple login needs a deployed HTTPS origin to test end to end.
 
@@ -80,7 +80,7 @@ mode 0600; only the SHA-256 code hash goes into D1. Put the printed tenant UUID
 in `REVIEW_TENANT_IDS` under `[vars]` in the ignored deployment config and deploy.
 `--local` uses a separate local database and `.review-access.local.json`.
 
-Reviewers can select **Reviewer access** alongside Apple in the MCP OAuth flow,
+Reviewers can expand **Reviewer access** on the MCP OAuth sign-in page,
 enter the code from the portal's secure reviewer-access field, and approve the
 normal food/daily scopes. The code has no app or MCP bearer permissions. It
 requires no Apple account, mailbox, phone, or iPhone. The rate-limited callback
@@ -99,9 +99,9 @@ all five review workflows, reset the synthetic fixtures, and revoke its temporar
 grant. Use `node scripts/smoke-review.mjs --auth-only` to check the existing code,
 OAuth/PKCE, token exchange, tool discovery, dashboard session, and sign-out without
 resetting or changing food fixtures; it still revokes its temporary MCP grant.
-Reviewer sign-in needs no username, Apple account, inbox, phone, or setup. The
-OAuth page displays its reviewer form immediately; surrounding whitespace copied
-with the password is ignored, while the code itself is still checked exactly.
+Reviewer sign-in needs no username, Apple account, inbox, phone, or setup.
+Surrounding whitespace copied with the password is ignored, while the code
+itself is still checked exactly.
 `node scripts/provision-review.mjs --reset` restores only the saved fixture
 IDs for another run; dates remain fixed to the original fixture day.
 Remove the allowlisted UUID or revoke `review_credentials.revoked_at` to disable

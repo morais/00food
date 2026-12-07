@@ -56,7 +56,7 @@ describe("dedicated reviewer access", () => {
         resource: origin + "/mcp", scope: "food:read food:write daily:read daily:write", state }).toString();
       const login = await beginAuthorization(new Request(url), env);
       const loginPage = await login.text();
-      expect(loginPage).toContain("<details open><summary>Reviewer access</summary>");
+      expect(loginPage).toContain("<details><summary>Reviewer access</summary>");
       expect(loginPage).toContain("password supplied in the secure reviewer credentials");
       expect(loginPage).toContain("Sign in with Apple");
       const flow = loginPage.match(/name="flow" value="([^"]+)"/)![1];

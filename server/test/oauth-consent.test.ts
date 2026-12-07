@@ -4,6 +4,9 @@ import { showConsent } from "../src/oauth";
 import type { Env } from "../src/api";
 import { migratedD1 } from "./d1";
 
+const chatGptCallback = "https://chatgpt.com/connector_platform_oauth_redirect";
+const museCallback = "https://agent.meta.ai/api/hatch/oauth/callback";
+
 async function consentPage(redirectUri: string, clientName: string): Promise<string> {
   const { db, d1 } = migratedD1();
   try {
@@ -16,7 +19,7 @@ async function consentPage(redirectUri: string, clientName: string): Promise<str
       'nonce', 'tenant', ?, '2026-10-01', '2999-01-01')`)
       .run(await sha256Hex(flowId), clientName, redirectUri, await sha256Hex(secret));
     const env = { DB: d1, PUBLIC_ORIGIN: "https://api.00food.com",
-      MCP_VERIFIED_CLIENTS: '{"https://chatgpt.com/connector_platform_oauth_redirect":"ChatGPT"}' } as Env;
+      MCP_VERIFIED_CLIENTS: JSON.stringify({ [chatGptCallback]: "ChatGPT", [museCallback]: "Muse" }) } as Env;
     const response = await showConsent(new Request(`https://api.00food.com/oauth/consent?flow=${flowId}`, {
       headers: { cookie: `fd_consent=${flowId}.${secret}` },
     }), env);
@@ -34,10 +37,16 @@ describe("OAuth consent page", () => {
     expect(page).toContain("<code>evil.example</code>");
   });
 
-  it("names a verified callback by its server-owned name", async () => {
-    const page = await consentPage("https://chatgpt.com/connector_platform_oauth_redirect", "Anything");
-    expect(page).toContain("<h1>Connect ChatGPT to 00Food?</h1>");
+  it.each([[chatGptCallback, "ChatGPT"], [museCallback, "Muse"]])("recognizes %s as %s", async (callback, name) => {
+    const page = await consentPage(callback, "Anything");
+    expect(page).toContain(`<h1>Connect ${name} to 00Food?</h1>`);
     expect(page).toContain("Recognized callback");
+  });
+
+  it("requires the exact Muse callback address", async () => {
+    const page = await consentPage(`${museCallback}?next=other`, "Muse");
+    expect(page).toContain("<h1>Connect an unverified app to 00Food?</h1>");
+    expect(page).not.toContain("Recognized callback");
   });
 
   it("escapes the claimed name", async () => {
