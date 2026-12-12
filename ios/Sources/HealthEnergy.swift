@@ -47,6 +47,7 @@ struct RestingEnergySummary {
     var weightRequested = UserDefaults.standard.bool(forKey: "healthWeightRequested")
     var bodyFatRequested = UserDefaults.standard.bool(forKey: "healthBodyFatRequested")
     var waterRequested = UserDefaults.standard.bool(forKey: "healthWaterRequested")
+    private(set) var workoutAccessRequested = UserDefaults.standard.bool(forKey: "healthWorkoutAccessRequested")
     var profileDetailsRequested = UserDefaults.standard.bool(forKey: "healthProfileDetailsRequested")
     var errorMessage: String?
     var waterErrorMessage: String?
@@ -196,6 +197,8 @@ struct RestingEnergySummary {
     func requestWorkoutAccess() async throws {
         guard available else { throw FoodServiceError(message: "Apple Health is not available on this device") }
         try await store.requestAuthorization(toShare: [], read: [HKObjectType.workoutType()])
+        workoutAccessRequested = true
+        UserDefaults.standard.set(true, forKey: "healthWorkoutAccessRequested")
     }
 
     private func requestReadAuthorization(includeDietaryWrite: Bool = false, includeAllWrites: Bool = false) async throws {
@@ -633,8 +636,30 @@ struct RestingEnergySummary {
     }
 
     private func dailyReviewWorkouts(from start: Date, to end: Date, completedBy: Date? = nil) async throws -> [String: [DailyWorkoutSummary]] {
+        let workouts = try await workouts(from: start, to: end, options: .strictStartDate)
+        let formatter = ISO8601DateFormatter()
+        var days: [String: [DailyWorkoutSummary]] = [:]
+        for workout in workouts {
+            if let completedBy, workout.endDate > completedBy { continue }
+            days[FoodDates.localDate(for: workout.startDate), default: []].append(workoutSummary(workout, formatter: formatter))
+        }
+        return days
+    }
+
+    func timelineWorkouts(for day: Date) async throws -> [DailyWorkoutSummary] {
+        guard available, let interval = Calendar.current.dateInterval(of: .day, for: day) else { return [] }
+        do {
+            let workouts = try await workouts(from: interval.start, to: interval.end, options: [])
+            let formatter = ISO8601DateFormatter()
+            return workouts.map { workoutSummary($0, formatter: formatter) }
+        } catch where Self.isNoData(error) {
+            return []
+        }
+    }
+
+    private func workouts(from start: Date, to end: Date, options: HKQueryOptions) async throws -> [HKWorkout] {
         let workouts: [HKWorkout] = try await withCheckedThrowingContinuation { continuation in
-            let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [.strictStartDate])
+            let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: options)
             let query = HKSampleQuery(sampleType: HKObjectType.workoutType(), predicate: predicate,
                                       limit: HKObjectQueryNoLimit,
                                       sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]) {
@@ -645,21 +670,18 @@ struct RestingEnergySummary {
             store.execute(query)
         }
         try Task.checkCancellation()
-        var days: [String: [DailyWorkoutSummary]] = [:]
-        let formatter = ISO8601DateFormatter()
-        for workout in workouts {
-            if let completedBy, workout.endDate > completedBy { continue }
-            let kcal = workout.statistics(for: energy)?.sumQuantity()?.doubleValue(for: .kilocalorie())
-            let meters = workout.totalDistance?.doubleValue(for: .meter())
-            let summary = DailyWorkoutSummary(id: workout.uuid.uuidString.lowercased(),
-                activity: workout.workoutActivityType.dailyReviewName,
-                startedAt: formatter.string(from: workout.startDate), endedAt: formatter.string(from: workout.endDate),
-                durationMinutes: max(0, workout.duration / 60),
-                activeKcal: kcal.flatMap { $0.isFinite && $0 >= 0 ? Int($0.rounded()) : nil },
-                distanceMeters: meters.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil })
-            days[FoodDates.localDate(for: workout.startDate), default: []].append(summary)
-        }
-        return days
+        return workouts
+    }
+
+    private func workoutSummary(_ workout: HKWorkout, formatter: ISO8601DateFormatter) -> DailyWorkoutSummary {
+        let kcal = workout.statistics(for: energy)?.sumQuantity()?.doubleValue(for: .kilocalorie())
+        let meters = workout.totalDistance?.doubleValue(for: .meter())
+        return DailyWorkoutSummary(id: workout.uuid.uuidString.lowercased(),
+            activity: workout.workoutActivityType.dailyReviewName,
+            startedAt: formatter.string(from: workout.startDate), endedAt: formatter.string(from: workout.endDate),
+            durationMinutes: max(0, workout.duration / 60),
+            activeKcal: kcal.flatMap { $0.isFinite && $0 >= 0 ? Int($0.rounded()) : nil },
+            distanceMeters: meters.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil })
     }
 
     func logWaterCup() async {
@@ -756,6 +778,7 @@ struct RestingEnergySummary {
 
     private func reconcileDietaryEnergy(logs: [FoodLog], accountId: String) async throws {
         guard var state = Self.loadDietaryState(for: accountId) else { return }
+        state.exportedMealTimes = state.exportedMealTimes ?? [:]
         let currentIds = Set(logs.map(\.id))
         let today = Calendar.current.startOfDay(for: Date())
         let oldestSnapshotDay = Calendar.current.date(byAdding: .day, value: -90, to: today) ?? today
@@ -767,33 +790,41 @@ struct RestingEnergySummary {
                 _ = try await store.deleteObjects(of: dietaryEnergy, predicate: predicate)
             }
             state.exported.removeValue(forKey: id)
+            state.exportedMealTimes?.removeValue(forKey: id)
             Self.saveDietaryState(state, for: accountId)
         }
-        for log in logs where state.exported[log.id] == nil {
-            guard state.shouldExport(log), let loggedAt = FoodDates.parseTimestamp(log.loggedAt) else { continue }
+        for log in logs {
+            let hasReceipt = state.exported[log.id] != nil
+            guard hasReceipt || state.shouldExport(log),
+                  let loggedAt = FoodDates.parseTimestamp(log.loggedAt),
+                  state.exportedMealTimes?[log.id] != loggedAt else { continue }
             let syncId = Self.dietarySyncId(accountId: accountId, logId: log.id)
-            if try await hasDietarySample(syncId: syncId) == false {
+            let existing = try await dietarySample(syncId: syncId)
+            // An existing receipt with no sample means the user may have deleted it in Health.
+            if existing.map({ $0.startDate != loggedAt }) ?? !hasReceipt {
+                let version = (existing?.metadata?[HKMetadataKeySyncVersion] as? Int ?? 0) + 1
                 let sample = HKQuantitySample(type: dietaryEnergy,
                     quantity: HKQuantity(unit: .kilocalorie(), doubleValue: Double(log.kcal)),
                     start: loggedAt, end: loggedAt,
                     metadata: [HKMetadataKeySyncIdentifier: syncId,
-                               HKMetadataKeySyncVersion: 1,
+                               HKMetadataKeySyncVersion: version,
                                HKMetadataKeyFoodType: log.foodName])
                 try await store.save(sample)
             }
             state.exported[log.id] = log.localDate
+            state.exportedMealTimes?[log.id] = loggedAt
             Self.saveDietaryState(state, for: accountId)
         }
     }
 
-    private func hasDietarySample(syncId: String) async throws -> Bool {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, Error>) in
+    private func dietarySample(syncId: String) async throws -> HKSample? {
+        try await withCheckedThrowingContinuation { continuation in
             let predicate = HKQuery.predicateForObjects(withMetadataKey: HKMetadataKeySyncIdentifier,
                 operatorType: .equalTo, value: syncId)
             let query = HKSampleQuery(sampleType: dietaryEnergy, predicate: predicate, limit: 1,
                                       sortDescriptors: nil) { _, samples, error in
                 if let error { continuation.resume(throwing: error) }
-                else { continuation.resume(returning: !(samples ?? []).isEmpty) }
+                else { continuation.resume(returning: samples?.first) }
             }
             store.execute(query)
         }

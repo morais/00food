@@ -223,6 +223,7 @@ struct HomeView: View {
     @State private var selectedWaterRequestID = UUID()
     @State private var showingBalanceDetails = false
     @State private var showingSelectedFeedback = false
+    @State private var showingFoodTimeline = false
     @State private var requestingSelectedFeedback = false
     @State private var showingSyncStatus = false
     @State private var requestingMiddayFeedback = false
@@ -336,6 +337,7 @@ struct HomeView: View {
             .sheet(isPresented: $showingProgress) { ProgressPlansView() }
             .sheet(item: $reviewing) { ReviewEstimationView(estimation: $0) }
             .sheet(isPresented: $showingSelectedFeedback) { selectedFeedbackSheet }
+            .sheet(isPresented: $showingFoodTimeline) { FoodTimelineView(date: selectedLogDate) }
             .sheet(isPresented: $showingMiddayFeedback) { middayFeedbackSheet }
             .alert("Something went wrong", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
                 Button("OK", role: .cancel) {}
@@ -373,13 +375,15 @@ struct HomeView: View {
         guard let launch = shortcuts.pendingLaunch else { return }
         shortcuts.pendingLaunch = nil
         backdatedLogDate = nil
-        let hasPresentedSheet = addLaunch != nil || showingSettings || showingAgentSetup || showingProgress || reviewing != nil
+        let hasPresentedSheet = addLaunch != nil || showingSettings || showingAgentSetup || showingProgress ||
+            reviewing != nil || showingFoodTimeline
         if hasPresentedSheet {
             addLaunch = nil
             showingSettings = false
             showingAgentSetup = false
             showingProgress = false
             reviewing = nil
+            showingFoodTimeline = false
             Task {
                 try? await Task.sleep(for: .milliseconds(400))
                 addLaunch = launch
@@ -829,6 +833,14 @@ struct HomeView: View {
                     Button("Delete log", role: .destructive) { delete(log) }
                         .disabled(deletingLogID != nil)
                 }
+            }
+            if !selectedLogs.isEmpty {
+                Button { showingFoodTimeline = true } label: {
+                    Label("Change food times", systemImage: "calendar.day.timeline.left")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
             }
             if !selectedDayIsToday {
                 Button {

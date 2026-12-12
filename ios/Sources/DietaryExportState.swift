@@ -3,6 +3,7 @@ import Foundation
 struct DietaryExportState: Codable {
     var enabledAt: Date
     var exported: [String: String] = [:] // Log ID to local day, for matching deletions.
+    var exportedMealTimes: [String: Date]? // Older receipts are reconciled against HealthKit on first use.
 
     static func enrolling(existing: DietaryExportState?, authorized: Bool,
                           now: Date = Date()) -> DietaryExportState? {

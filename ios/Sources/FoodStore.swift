@@ -434,6 +434,32 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
         }
     }
 
+    func moveLog(id: String, to date: Date) throws {
+        guard let index = logs.firstIndex(where: { $0.id == id }) else {
+            throw FoodServiceError(message: "This food is no longer in the log")
+        }
+        let day = logs[index].localDate
+        let timeZone = TimeZone.current
+        var calendar = Calendar.current
+        calendar.timeZone = timeZone
+        guard FoodDates.localDate(for: date, calendar: calendar) == day else {
+            throw FoodServiceError(message: "Choose a time on the food’s logged day")
+        }
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = timeZone
+        let localTimestamp = formatter.string(from: date)
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        let timestamp = formatter.string(from: date)
+        guard FoodDates.parseTimestamp(logs[index].loggedAt) != FoodDates.parseTimestamp(timestamp) else { return }
+        try stage(.moveLog(id, localTimestamp)) {
+            logs[index].createdAt = logs[index].createdAt ?? logs[index].loggedAt
+            logs[index].loggedAt = timestamp
+            for index in dailyFeedback.indices where !dailyFeedback[index].isMidday && dailyFeedback[index].localDate == day {
+                dailyFeedback[index].needsRefresh = true
+            }
+        }
+    }
+
     func deleteLog(_ log: FoodLog) async throws {
         try stage(.deleteLog(log.id)) {
             logs.removeAll { $0.id == log.id }
@@ -682,6 +708,10 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
         case .setFruitVegPortions(let id, let portions):
             let _: FoodResponse = try await call("/v1/foods/\(id)/fruit-veg-portions", method: "PUT",
                                                  body: ["fruitVegPortions": portions])
+        case .moveLog(let id, let timestamp):
+            do {
+                let _: OKResponse = try await call("/v1/logs/\(id)/time", method: "PUT", body: ["loggedAt": timestamp])
+            } catch let error as FoodServiceError where error.status == 404 && error.message == "Log not found" { break }
         case .deleteLog(let id):
             do { let _: OKResponse = try await call("/v1/logs/\(id)", method: "DELETE") }
             catch let error as FoodServiceError where error.status == 404 { break }

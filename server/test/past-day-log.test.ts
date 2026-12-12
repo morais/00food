@@ -159,6 +159,39 @@ describe("late food logs and renewed daily reviews", () => {
     } finally { db.close(); }
   });
 
+  it("moves a log within its local day and safely retries the same change", async () => {
+    const { db, env, yesterday, review, log } = setup();
+    const original = `${yesterday}T18:30:00Z`;
+    const loggedAt = `${yesterday}T00:15:00+02:00`;
+    const move = (time: string, user = principal) => routeApi(
+      new Request(`https://api.00food.com/v1/logs/${logId}/time`, {
+        method: "PUT", body: JSON.stringify({ loggedAt: time }),
+      }), env, user);
+    try {
+      expect((await log()).status).toBe(201);
+      expect((await review()).status).toBe(201);
+      await saveDailyFeedback(env, "tenant", reviewId, "Original review");
+      db.prepare("UPDATE food_logs SET created_at = NULL WHERE id = ?").run(logId);
+      const before = db.prepare("SELECT data_version, log_count FROM tenants").get()!;
+      expect((await move(`${dateBefore(yesterday, 1)}T23:00:00Z`)).status).toBe(409);
+      expect((await move(loggedAt, { ...principal, tenantId: "other" })).status).toBe(404);
+      expect((await move(loggedAt)).status).toBe(200);
+      expect(db.prepare("SELECT id, local_date, logged_at, created_at, quantity, kcal FROM food_logs").get()).toEqual({
+        id: logId, local_date: yesterday, logged_at: new Date(loggedAt).toISOString(),
+        created_at: original, quantity: 1, kcal: 300,
+      });
+      expect(db.prepare("SELECT needs_refresh FROM daily_feedback_requests").get()).toEqual({ needs_refresh: 1 });
+      const after = db.prepare("SELECT data_version, log_count FROM tenants").get()!;
+      expect(after.data_version).toBeGreaterThan(Number(before.data_version));
+      expect(after.log_count).toBe(before.log_count);
+      expect(db.prepare("SELECT use_count FROM foods").get()).toEqual({ use_count: 1 });
+
+      expect((await review({ id: newReviewId, replacesRequestId: reviewId })).status).toBe(201);
+      expect((await move(loggedAt)).status).toBe(200);
+      expect(db.prepare("SELECT needs_refresh FROM daily_feedback_requests").get()).toEqual({ needs_refresh: 0 });
+    } finally { db.close(); }
+  });
+
   it("only logs the confirmed revision of an estimate, once", async () => {
     const { db, env, yesterday, post } = setup();
     try {

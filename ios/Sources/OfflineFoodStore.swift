@@ -7,6 +7,7 @@ enum OfflineFoodOperation: Codable {
     case log(FoodLog)
     case dismissFood(String)
     case setFruitVegPortions(String, Int)
+    case moveLog(String, String)
     case deleteLog(String)
     case estimate(PendingEstimation, Data?)
     case clarifyEstimate(String, String, String)

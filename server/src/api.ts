@@ -399,6 +399,25 @@ async function route(req: Request, env: Env, principal: Principal): Promise<Resp
     await recordFoodEvent(env, tenantId, `log:${logId}`, "food_logged", logId, logView(row));
     return json({ log: logView(row) }, 201);
   }
+  const logTimeMatch = /^\/v1\/logs\/([a-f0-9-]{36})\/time$/.exec(path);
+  if (logTimeMatch && method === "PUT") {
+    const { loggedAt } = z.strictObject({ loggedAt: z.iso.datetime({ offset: true }) }).parse(await body(req));
+    const localDate = loggedAt.slice(0, 10);
+    const logId = logTimeMatch[1];
+    const timestamp = new Date(loggedAt).toISOString();
+    const updated = await env.DB.prepare(`UPDATE food_logs
+      SET logged_at = ?, created_at = COALESCE(created_at, logged_at)
+      WHERE id = ? AND tenant_id = ? AND local_date = ?
+        AND julianday(logged_at) IS NOT julianday(?) RETURNING id`)
+      .bind(timestamp, logId, tenantId, localDate, timestamp).first<{ id: string }>();
+    if (!updated) {
+      const current = await env.DB.prepare("SELECT local_date FROM food_logs WHERE id = ? AND tenant_id = ?")
+        .bind(logId, tenantId).first<{ local_date: string }>();
+      if (!current) throw new APIError(404, "Log not found");
+      if (current.local_date !== localDate) throw new APIError(409, "Choose a time on the food’s logged day");
+    }
+    return json({ ok: true });
+  }
   const logMatch = /^\/v1\/logs\/([a-f0-9-]{36})$/.exec(path);
   if (logMatch && method === "DELETE") {
     const row = await env.DB.prepare("SELECT food_id FROM food_logs WHERE id = ? AND tenant_id = ?")
