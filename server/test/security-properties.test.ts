@@ -148,7 +148,13 @@ describe("4. Apple identity validation", () => {
 });
 
 describe("5. OAuth for MCP", () => {
-  it("requires S256 PKCE, the bound client and redirect, and redeems a code once", async () => {
+  const resource = `${origin}/mcp`;
+
+  it.each([
+    ["an explicit resource", [resource], "v".repeat(50)],
+    ["an omitted resource", [], "v".repeat(50)],
+    ["a PKCE verifier containing dot and tilde", [resource], "v".repeat(48) + ".~"],
+  ])("enforces code binding and redeems once with %s", async (_case, resources, verifier) => {
     const { db, env: base } = twoTenants();
     try {
       const env = { ...base, OAUTH_SIGNING_SECRET: "x".repeat(32), APPLE_WEB_CLIENT_ID: "web",
@@ -158,26 +164,39 @@ describe("5. OAuth for MCP", () => {
         { client_id: string }).client_id;
       const clientId = await register("https://client.example/cb");
       const otherClient = await register("https://other.example/cb");
-      const verifier = "v".repeat(50);
       const code = "c".repeat(43);
       db.prepare(`INSERT INTO oauth_codes (code_hash, tenant_id, client_id, redirect_uri, code_challenge, resource, scopes, expires_at)
         VALUES (?, 'alice', ?, 'https://client.example/cb', ?, ?, 'food:read', '2999-01-01')`)
-        .run(await sha256Hex(code), clientId, await sha256Base64url(verifier), `${origin}/mcp`);
-      const exchange = (fields: Record<string, string>) => exchangeCode(new Request(`${origin}/oauth/token`, {
-        method: "POST", body: new URLSearchParams({ grant_type: "authorization_code", client_id: clientId, code,
-          code_verifier: verifier, redirect_uri: "https://client.example/cb", resource: `${origin}/mcp`, ...fields }) }), env);
+        .run(await sha256Hex(code), clientId, await sha256Base64url(verifier), resource);
+      const exchange = (fields: Record<string, string> = {}, targets = resources) => {
+        const body = new URLSearchParams({ grant_type: "authorization_code", client_id: clientId, code,
+          code_verifier: verifier, redirect_uri: "https://client.example/cb", ...fields });
+        for (const target of targets) body.append("resource", target);
+        return exchangeCode(new Request(`${origin}/oauth/token`, { method: "POST", body }), env);
+      };
 
       expect((await exchange({ code_verifier: "w".repeat(50) })).status).toBe(400);
       expect((await exchange({ client_id: otherClient })).status).toBe(400);
       expect((await exchange({ redirect_uri: "https://client.example/other" })).status).toBe(400);
       expect((await exchange({ client_id: `${clientId.slice(0, -2)}xx` })).status).toBe(401);
-      const issued = await exchange({});
+      for (const targets of [[""], [`${origin}/v1`], [resource, `${origin}/v1`]]) {
+        const response = await exchange({}, targets);
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ error: "invalid_target" });
+      }
+      db.prepare("UPDATE oauth_codes SET resource = ?").run(`${origin}/v1`);
+      const wrongAudience = await exchange({}, []);
+      expect(wrongAudience.status).toBe(400);
+      expect(await wrongAudience.json()).toMatchObject({ error: "invalid_grant" });
+      db.prepare("UPDATE oauth_codes SET resource = ?").run(resource);
+
+      const issued = await exchange();
       expect(issued.status).toBe(200);
       const tokenResponse = await issued.json() as { token_type: string; scope: string; expires_in: number };
       expect(tokenResponse).toMatchObject({ token_type: "Bearer", scope: "food:read" });
       expect(tokenResponse.expires_in).toBeGreaterThanOrEqual(365 * 86400 - 5);
       expect(tokenResponse.expires_in).toBeLessThanOrEqual(365 * 86400);
-      expect((await exchange({})).status).toBe(400);
+      expect((await exchange()).status).toBe(400);
     } finally { db.close(); }
   });
 });

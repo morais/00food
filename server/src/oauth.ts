@@ -440,9 +440,14 @@ export async function exchangeCode(req: Request, env: Env): Promise<Response> {
   const rawCode = form.get("code") ?? "";
   const verifier = form.get("code_verifier") ?? "";
   const redirectUri = form.get("redirect_uri") ?? "";
-  const resource = form.get("resource") ?? "";
-  if (!/^[A-Za-z0-9_-]{43,128}$/.test(verifier) || !/^[A-Za-z0-9_-]{43}$/.test(rawCode)
-    || resource !== audience(env, "mcp")) return oauthError("invalid_request", "Invalid code, verifier, or resource");
+  if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return oauthError("invalid_request", "Invalid PKCE code verifier");
+  if (!/^[A-Za-z0-9_-]{43}$/.test(rawCode)) return oauthError("invalid_request", "Invalid authorization code format");
+  const resource = audience(env, "mcp");
+  // The authorization code already binds the grant to the MCP resource.
+  // Clients may omit it at exchange, but every explicit target must match.
+  if (form.getAll("resource").some((target) => target !== resource)) {
+    return oauthError("invalid_target", "Unsupported resource for this token endpoint");
+  }
   const hash = await sha256Hex(rawCode);
   const code = await env.DB.prepare("SELECT * FROM oauth_codes WHERE code_hash = ?").bind(hash).first<Code>();
   if (!code || code.redeemed_at || code.expires_at <= new Date().toISOString()
