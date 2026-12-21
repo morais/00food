@@ -208,13 +208,9 @@ enum ProgressProjection {
     }
 
     static func visibleACEBoundaries(for estimateProfile: String,
-                                     projectedPercentages: [Double]) -> [ACEBodyFatBoundary] {
-        let values = projectedPercentages.filter(\.isFinite)
-        guard let minimum = values.min(), let maximum = values.max() else {
-            return aceBoundaries(for: estimateProfile).filter(\.isObesity)
-        }
-        return aceBoundaries(for: estimateProfile).filter { boundary in
-            boundary.isObesity || (minimum < boundary.percentage && maximum >= boundary.percentage)
+                                     chartRange: ClosedRange<Double>) -> [ACEBodyFatBoundary] {
+        aceBoundaries(for: estimateProfile).filter { boundary in
+            chartRange.contains(boundary.percentage)
         }
     }
 

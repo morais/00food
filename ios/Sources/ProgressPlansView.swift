@@ -25,10 +25,6 @@ struct ProgressPlansView: View {
     private var aceObesityBoundary: ACEBodyFatBoundary? {
         ProgressProjection.aceBoundaries(for: profile?.estimateProfile ?? "").first
     }
-    private var visibleACEBoundaries: [ACEBodyFatBoundary] {
-        ProgressProjection.visibleACEBoundaries(for: profile?.estimateProfile ?? "",
-                                                projectedPercentages: projectedBodyFat.map(\.value))
-    }
     private func aceColor(for boundary: ACEBodyFatBoundary) -> Color {
         switch boundary.category {
         case "Obesity": .orange
@@ -169,6 +165,9 @@ struct ProgressPlansView: View {
 
     private var fatCard: some View {
         let projection = projectedBodyFat
+        let chartRange = bodyFatChartRange(projection: projection)
+        let visibleACEBoundaries = ProgressProjection.visibleACEBoundaries(
+            for: profile?.estimateProfile ?? "", chartRange: chartRange)
         let today = Calendar.current.startOfDay(for: Date())
         let sixMonths = Calendar.current.date(byAdding: .month, value: 6, to: today) ?? today
         return VStack(alignment: .leading, spacing: 10) {
@@ -217,7 +216,7 @@ struct ProgressPlansView: View {
             }
             .frame(height: 180)
             .chartYAxisLabel("%")
-            .chartYScale(domain: bodyFatChartRange)
+            .chartYScale(domain: chartRange)
             .chartXScale(domain: firstDay...sixMonths)
             .chartXAxis {
                 AxisMarks(values: .stride(by: .month, count: 1)) {
@@ -278,7 +277,7 @@ struct ProgressPlansView: View {
             }
         }
         if let aceObesityBoundary {
-            paragraphs.append("ACE’s \(profile?.estimateProfile == "female" ? "female" : "male") body-fat classification places its obesity boundary at \(Int(aceObesityBoundary.percentage))%. Other category boundaries appear when the illustration crosses them.")
+            paragraphs.append("ACE’s \(profile?.estimateProfile == "female" ? "female" : "male") body-fat classification places its obesity boundary at \(Int(aceObesityBoundary.percentage))%. The chart shows all category boundaries within its displayed percentage range.")
         } else {
             paragraphs.append("Choose Female or Male in Your details to show the corresponding ACE classification boundary.")
         }
@@ -295,8 +294,8 @@ struct ProgressPlansView: View {
         return "Estimated \(date.formatted(.dateTime.day().month(.abbreviated).year()))"
     }
 
-    private var bodyFatChartRange: ClosedRange<Double> {
-        let values = health.bodyFatHistory.map(\.value) + projectedBodyFat.map(\.value)
+    private func bodyFatChartRange(projection: [HealthMeasurePoint]) -> ClosedRange<Double> {
+        let values = health.bodyFatHistory.map(\.value) + projection.map(\.value)
         let marker = aceObesityBoundary?.percentage ?? 25
         return max(0, min(values.min() ?? marker, marker) - 5)...(max(values.max() ?? marker, marker) + 5)
     }
