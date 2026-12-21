@@ -166,8 +166,9 @@ struct ProgressPlansView: View {
     private var fatCard: some View {
         let projection = projectedBodyFat
         let chartRange = bodyFatChartRange(projection: projection)
-        let visibleACEBoundaries = ProgressProjection.visibleACEBoundaries(
+        let bands = ProgressProjection.visibleACEBands(
             for: profile?.estimateProfile ?? "", chartRange: chartRange)
+        let latestReading = health.latestBodyFatPercent ?? health.bodyFatHistory.last?.value
         let today = Calendar.current.startOfDay(for: Date())
         let sixMonths = Calendar.current.date(byAdding: .month, value: 6, to: today) ?? today
         return VStack(alignment: .leading, spacing: 10) {
@@ -177,13 +178,31 @@ struct ProgressPlansView: View {
                 InfoDisclosure(title: "Body fat over time", message: bodyFatExplanation,
                     sources: HealthSource.bodyFat)
             }
+            if let latestReading, let band = bands.first(where: { latestReading >= $0.boundary.percentage }) {
+                Label("Latest reading · ACE \(band.boundary.category)", systemImage: "circle.fill")
+                    .labelStyle(.tintedIcon(aceColor(for: band.boundary)))
+                    .font(.subheadline.weight(.medium))
+            }
             Chart {
-                ForEach(visibleACEBoundaries) { boundary in
-                    RuleMark(y: .value("ACE category boundary", boundary.percentage))
-                        .foregroundStyle(aceColor(for: boundary))
-                        .lineStyle(StrokeStyle(lineWidth: boundary.isObesity ? 1.5 : 1, dash: [5, 4]))
-                        .accessibilityLabel("ACE \(boundary.category) boundary")
-                        .accessibilityValue("\(Int(boundary.percentage)) percent")
+                ForEach(bands) { band in
+                    if band.plottedRange.lowerBound < band.plottedRange.upperBound {
+                        RectangleMark(xStart: .value("Account start", firstDay),
+                                      xEnd: .value("Six months", sixMonths),
+                                      yStart: .value("Category band", band.plottedRange.lowerBound),
+                                      yEnd: .value("Category band", band.plottedRange.upperBound))
+                            .foregroundStyle(aceColor(for: band.boundary).opacity(0.18))
+                            .accessibilityHidden(true)
+                    }
+                }
+                ForEach(bands) { band in
+                    let boundary = band.boundary
+                    if chartRange.contains(boundary.percentage) {
+                        RuleMark(y: .value("ACE category boundary", boundary.percentage))
+                            .foregroundStyle(aceColor(for: boundary))
+                            .lineStyle(StrokeStyle(lineWidth: boundary.isObesity ? 1.5 : 1, dash: [5, 4]))
+                            .accessibilityLabel("ACE \(boundary.category) boundary")
+                            .accessibilityValue("\(Int(boundary.percentage)) percent")
+                    }
                 }
                 ForEach(health.bodyFatHistory) { point in
                     LineMark(x: .value("Date", point.date), y: .value("Body fat", point.value),
@@ -233,19 +252,23 @@ struct ProgressPlansView: View {
                 }
             }
             .font(.caption).foregroundStyle(.secondary)
-            if !visibleACEBoundaries.isEmpty {
+            if !bands.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(visibleACEBoundaries) { boundary in
+                    ForEach(bands) { band in
+                        let color = aceColor(for: band.boundary)
                         HStack(alignment: .top, spacing: 7) {
-                            Capsule()
-                                .fill(aceColor(for: boundary))
-                                .frame(width: 18, height: 2)
-                                .padding(.top, 7)
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(color.opacity(0.18))
+                                .strokeBorder(color, lineWidth: 1)
+                                .frame(width: 16, height: 10)
+                                .padding(.top, 3)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text("ACE \(boundary.category) · \(Int(boundary.percentage))%")
-                                Text(aceForecastLabel(for: boundary, projection: projection))
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                Text("ACE \(band.boundary.category) · \(aceRangeLabel(for: band))")
+                                if chartRange.contains(band.boundary.percentage) {
+                                    Text(aceForecastLabel(for: band.boundary, projection: projection))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
                         .font(.caption)
@@ -277,21 +300,31 @@ struct ProgressPlansView: View {
             }
         }
         if let aceObesityBoundary {
-            paragraphs.append("ACE’s \(profile?.estimateProfile == "female" ? "female" : "male") body-fat classification places its obesity boundary at \(Int(aceObesityBoundary.percentage))%. The chart shows all category boundaries within its displayed percentage range.")
+            paragraphs.append("Shaded bands show ACE’s \(profile?.estimateProfile == "female" ? "female" : "male") body-fat categories. Each dashed line marks where a category begins. The obesity boundary starts at \(Int(aceObesityBoundary.percentage))%.")
         } else {
             paragraphs.append("Choose Female or Male in Your details to show the corresponding ACE classification boundary.")
         }
         return paragraphs.joined(separator: "\n\n")
     }
 
+    private func aceRangeLabel(for band: ACEBodyFatBand) -> String {
+        let minimum = Int(band.boundary.percentage)
+        if let upperLimit = band.upperLimit {
+            return "\(minimum)% to under \(Int(upperLimit))%"
+        }
+        return "\(minimum)% and above"
+    }
+
     private func aceForecastLabel(for boundary: ACEBodyFatBoundary,
                                   projection: [HealthMeasurePoint]) -> String {
         guard let first = projection.first else { return "No projection" }
-        if first.value <= boundary.percentage { return "Already below" }
+        let threshold = Int(boundary.percentage)
+        if first.value < boundary.percentage { return "Already below \(threshold)%" }
+        if first.value == boundary.percentage { return "Starts at \(threshold)%" }
         guard let date = ACEThresholdForecast.crossingDate(for: boundary.percentage, in: projection) else {
-            return "Not reached in projection"
+            return "\(threshold)% threshold not reached"
         }
-        return "Estimated \(date.formatted(.dateTime.day().month(.abbreviated).year()))"
+        return "Estimated to reach \(threshold)% on \(date.formatted(.dateTime.day().month(.abbreviated).year()))"
     }
 
     private func bodyFatChartRange(projection: [HealthMeasurePoint]) -> ClosedRange<Double> {

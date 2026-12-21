@@ -78,14 +78,21 @@ final class ProgressProjectionTests: XCTestCase {
                                                            projectedWeightKg: 80)), 25, accuracy: 0.001)
     }
 
-    func testACEBoundariesUseTheDisplayedChartRange() {
-        let male = ProgressProjection.visibleACEBoundaries(for: "male", chartRange: 13.8...33)
-        XCTAssertEqual(male.map(\.percentage), [25, 18, 14])
-        let female = ProgressProjection.visibleACEBoundaries(for: "female", chartRange: 21...37)
-        XCTAssertEqual(female.map(\.percentage), [32, 25, 21])
-        XCTAssertEqual(ProgressProjection.visibleACEBoundaries(for: "neutral", chartRange: 0...40), [])
-        XCTAssertEqual(ProgressProjection.visibleACEBoundaries(for: "male", chartRange: 20...30),
-                       [ACEBodyFatBoundary(category: "Obesity", percentage: 25, isObesity: true)])
+    func testACEBandsUseTheDisplayedChartRange() {
+        let male = ProgressProjection.visibleACEBands(for: "male", chartRange: 13.8...33)
+        XCTAssertEqual(male.map(\.boundary.category), ["Obesity", "Average", "Fitness", "Athletes"])
+        XCTAssertEqual(male.map(\.plottedRange), [25...33, 18...25, 14...18, 13.8...14])
+        XCTAssertEqual(male.map(\.upperLimit), [nil, 25, 18, 14])
+
+        let female = ProgressProjection.visibleACEBands(for: "female", chartRange: 21...37)
+        XCTAssertEqual(female.map(\.plottedRange), [32...37, 25...32, 21...25])
+        XCTAssertTrue(ProgressProjection.visibleACEBands(for: "neutral", chartRange: 0...40).isEmpty)
+    }
+
+    func testACEBandKeepsThresholdAtChartEdge() {
+        let bands = ProgressProjection.visibleACEBands(for: "male", chartRange: 20...25)
+        XCTAssertEqual(bands.map(\.boundary.percentage), [25, 18])
+        XCTAssertEqual(bands.map(\.plottedRange), [25...25, 20...25])
     }
 
 }

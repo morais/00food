@@ -133,6 +133,13 @@ struct ACEBodyFatBoundary: Identifiable, Equatable {
     var id: Int { Int(percentage) }
 }
 
+struct ACEBodyFatBand: Identifiable {
+    let boundary: ACEBodyFatBoundary
+    let upperLimit: Double?
+    let plottedRange: ClosedRange<Double>
+    var id: Int { boundary.id }
+}
+
 enum ProgressProjection {
     static func healthyWeightRange(for heightCm: Double) -> ClosedRange<Double> {
         let heightSquared = pow(heightCm / 100, 2)
@@ -207,10 +214,16 @@ enum ProgressProjection {
         }
     }
 
-    static func visibleACEBoundaries(for estimateProfile: String,
-                                     chartRange: ClosedRange<Double>) -> [ACEBodyFatBoundary] {
-        aceBoundaries(for: estimateProfile).filter { boundary in
-            chartRange.contains(boundary.percentage)
+    static func visibleACEBands(for estimateProfile: String,
+                                chartRange: ClosedRange<Double>) -> [ACEBodyFatBand] {
+        let boundaries = aceBoundaries(for: estimateProfile)
+        return boundaries.enumerated().compactMap { index, boundary in
+            let upperLimit = index == 0 ? nil : boundaries[index - 1].percentage
+            let bottom = max(boundary.percentage, chartRange.lowerBound)
+            let top = min(upperLimit ?? chartRange.upperBound, chartRange.upperBound)
+            // A category can start at the top edge with only its threshold visible.
+            guard bottom < top || chartRange.contains(boundary.percentage) else { return nil }
+            return ACEBodyFatBand(boundary: boundary, upperLimit: upperLimit, plottedRange: bottom...top)
         }
     }
 
