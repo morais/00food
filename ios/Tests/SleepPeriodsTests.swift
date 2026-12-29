@@ -1,7 +1,7 @@
 import XCTest
 @testable import ZeroZeroFood
 
-final class DailySleepTotalsTests: XCTestCase {
+final class SleepPeriodsTests: XCTestCase {
     private var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Europe/Lisbon")!
@@ -18,9 +18,16 @@ final class DailySleepTotalsTests: XCTestCase {
             DateInterval(start: date(13, 23), end: date(14, 5)),
             DateInterval(start: date(13, 22), end: date(14, 3)),
             DateInterval(start: date(14, 6), end: date(14, 7)),
+            DateInterval(start: date(14, 5), end: date(14, 6)),
+            DateInterval(start: date(14, 13), end: date(14, 14)),
         ]
-        let totals = DailySleepTotals.minutesByDay(asleepIntervals: intervals, in: window, calendar: calendar)
-        XCTAssertEqual(totals, [date(13): 120, date(14): 360])
+        let periods = SleepPeriods.merged(intervals)
+        let nap = DateInterval(start: date(14, 13), end: date(14, 14))
+        XCTAssertEqual(periods, [DateInterval(start: date(13, 22), end: date(14, 7)), nap])
+        XCTAssertEqual(SleepPeriods.byDay(periods, in: window, calendar: calendar), [
+            date(13): [DateInterval(start: date(13, 22), end: date(14))],
+            date(14): [DateInterval(start: date(14), end: date(14, 7)), nap],
+        ])
     }
 
     func testClipsToLocalDayAndMiddayCutoffAcrossDaylightSavingChange() throws {
@@ -28,7 +35,8 @@ final class DailySleepTotalsTests: XCTestCase {
         let window = try XCTUnwrap(DailyFeedbackHealthWindow(from: capture, through: capture,
                                                             capturedAt: capture, calendar: calendar))
         let intervals = [DateInterval(start: date(24, 23), end: date(25, 7))]
-        let totals = DailySleepTotals.minutesByDay(asleepIntervals: intervals, in: window, calendar: calendar)
-        XCTAssertEqual(totals, [date(25): 300])
+        let periods = SleepPeriods.byDay(intervals, in: window, calendar: calendar)
+        XCTAssertEqual(periods[date(25)], [DateInterval(start: date(25), end: capture)])
+        XCTAssertEqual(periods[date(25)]?.first?.duration, 300 * 60)
     }
 }

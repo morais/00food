@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dailyFeedbackContext, dailyFeedbackInput, type DailyFeedbackRow } from "../src/dailyFeedback";
+import { dailyFeedbackContext, dailyFeedbackInput, validHealthWindow, type DailyFeedbackRow } from "../src/dailyFeedback";
 import type { Env } from "../src/api";
 import { migratedD1 } from "./d1";
 
@@ -33,6 +33,20 @@ describe("daily review intake context", () => {
     for (const invalid of [-1, 420.5, 2000]) {
       expect(dailyFeedbackInput.safeParse(input(invalid)).success).toBe(false);
     }
+  });
+  it("validates sleep timestamps against local midnight and the midday capture time", () => {
+    const localDate = "2026-10-09";
+    const startedAt = "2026-10-09T22:00:00Z";
+    const sleep = { startedAt, endedAt: "2026-10-09T23:00:00Z" };
+    const request = { id: crypto.randomUUID(), localDate, timeZone: "Europe/Lisbon" };
+    const input = (endedAt: string) => ({ ...request,
+      healthDays: [{ localDate, sleepPeriods: [{ ...sleep, endedAt }] }] });
+    expect(validHealthWindow(dailyFeedbackInput.parse(input(sleep.endedAt)))).toBe(true);
+    expect(validHealthWindow(dailyFeedbackInput.parse(input("2026-10-09T23:00:00.001Z")))).toBe(false);
+    expect(dailyFeedbackInput.safeParse(input(startedAt)).success).toBe(false);
+    const midday = dailyFeedbackInput.parse({ ...input(sleep.endedAt), kind: "midday",
+      capturedAt: "2026-10-09T22:30:00Z", restingEstimateKcal: 1800 });
+    expect(validHealthWindow(midday)).toBe(false);
   });
   it("distinguishes goal completion from exact intake, preserves water above 2 L and missing data", async () => {
     const { db, d1 } = migratedD1();
@@ -76,7 +90,8 @@ describe("daily review intake context", () => {
       expect(context.reviewGuidance.join(" ")).toContain("protein sources");
       expect(context.reviewGuidance.join(" ")).toContain("Do not invent nutrient quantities");
       expect(context.reviewGuidance.join(" ")).toContain("clickable Markdown citations");
-      expect(context.reviewGuidance.join(" ")).toContain("Sleep spanning midnight is split between dates");
+      expect(context.reviewGuidance.join(" ")).toContain("Sleep spanning midnight is split between local dates");
+      expect(context.reviewGuidance.join(" ")).toContain("compare foods.loggedAt to shared sleep period boundaries");
       expect(context.referenceSources).toEqual([
         { title: "WHO — Healthy diet", url: "https://www.who.int/news-room/fact-sheets/detail/healthy-diet" },
         { title: "NHS — 5 A Day portion sizes", url: "https://www.nhs.uk/live-well/eat-well/5-a-day/portion-sizes/" },

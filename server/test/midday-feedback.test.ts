@@ -35,16 +35,18 @@ describe("midday feedback", () => {
   it("captures today's partial data, freezes it, and supports idempotent refreshes without adding workout energy", async () => {
     const { db, env, wakes, post, row } = setup();
     try {
-      const capturedAt = new Date().toISOString();
+      const capturedAt = `${dateBefore(localToday("UTC"), 1)}T12:00:00Z`;
       const day = localToday("UTC", new Date(capturedAt));
+      const sleep = { startedAt: `${day}T00:00:00Z`, endedAt: `${day}T06:50:00Z` };
+      const loggedAt = `${day}T08:00:00Z`;
       db.prepare(`INSERT INTO foods (id, tenant_id, name, serving, kcal, source, created_at, updated_at)
         VALUES ('food', 'tenant', 'Lunch', '1 bowl', 300, 'manual', 'now', 'now')`).run();
       db.prepare(`INSERT INTO food_logs (id, tenant_id, food_id, food_name, serving, quantity, kcal, local_date, logged_at, created_at)
         VALUES ('meal', 'tenant', 'food', 'Lunch', '1 bowl', 1, 300, ?, ?, ?)`)
-        .run(day, `${day}T00:00:00Z`, `${day}T00:00:00Z`);
+        .run(day, loggedAt, loggedAt);
       const request = { id: crypto.randomUUID(), localDate: day, timeZone: "UTC", kind: "midday", capturedAt,
         restingEstimateKcal: 1800, userInstructions: "Suggest dinner ideas.",
-        healthDays: [{ localDate: day, restingKcal: 700, activeKcal: 300, waterMl: 1000, sleepMinutes: 410,
+        healthDays: [{ localDate: day, restingKcal: 700, activeKcal: 300, waterMl: 1000, sleepMinutes: 410, sleepPeriods: [sleep],
           workouts: [{ id: crypto.randomUUID(), activity: "Walking", startedAt: `${day}T00:00:00Z`,
             endedAt: `${day}T00:00:00Z`, durationMinutes: 20, activeKcal: 100 }] }] };
       expect((await post(request)).status).toBe(201);
@@ -64,14 +66,16 @@ describe("midday feedback", () => {
           params: { name: "get_daily_feedback_request", arguments: { id: request.id } } }),
       }), env, agent);
       const toolResult = await toolResponse.json() as { result: { content: { text: string }[] } };
-      expect(JSON.parse(toolResult.result.content[0].text).context.days.at(-1).health.sleepMinutes).toBe(410);
+      expect(JSON.parse(toolResult.result.content[0].text).context.days.at(-1)).toMatchObject({
+        foods: [{ loggedAt }], health: { sleepMinutes: 410, sleepPeriods: [sleep] },
+      });
       db.prepare("UPDATE food_logs SET kcal = 900 WHERE id = 'meal'").run();
       db.prepare("UPDATE profiles SET deficit_percent = 10 WHERE tenant_id = 'tenant'").run();
       context = await dailyFeedbackContext(env, row(request.id));
       expect(context.days.at(-1)).toMatchObject({ foodKcal: 300, calorieBudget: { allowanceKcal: 1680 } });
       expect(context.currentPlanDeficitPercent).toBe(20);
       const next = { ...request, id: crypto.randomUUID(), replacesRequestId: request.id,
-        capturedAt: new Date().toISOString() };
+        capturedAt: `${day}T13:00:00Z` };
       expect((await post(next)).status).toBe(409);
       await saveDailyFeedback(env, "tenant", request.id, "Some dinner ideas.");
       expect((await post(next)).status).toBe(201);

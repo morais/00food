@@ -35,6 +35,9 @@ struct FoodTimelineView: View {
     @ScaledMetric(relativeTo: .caption) private var timeGutter: CGFloat = 66
     @State private var workouts: [DailyWorkoutSummary] = []
     @State private var requestingWorkouts = false
+    @State private var sleepPeriods: [DateInterval] = []
+    @State private var requestingSleep = false
+    @State private var jumpToSleep = false
     @State private var targetedSlot: Date?
     @State private var slotFrames: [Date: CGRect] = [:]
     @State private var scrollPosition = ScrollPosition(idType: Date.self)
@@ -44,6 +47,7 @@ struct FoodTimelineView: View {
     @State private var editedTime = Date()
     @State private var timeError: String?
     @State private var workoutError: String?
+    @State private var sleepError: String?
 
     let date: Date
 
@@ -51,20 +55,25 @@ struct FoodTimelineView: View {
         health.available && (health.workoutAccessRequested || store.shareWorkoutDetailsWithAgent)
     }
 
+    private var canReadSleep: Bool { health.available && health.sleepAccessRequested }
+
     private enum Entry {
         case food(FoodLog, Date)
         case workout(DailyWorkoutSummary, Date, Date)
+        case sleep(DateInterval)
 
         var id: String {
             switch self {
             case .food(let log, _): "food-\(log.id)"
             case .workout(let workout, _, _): "workout-\(workout.id)"
+            case .sleep(let period): "sleep-\(period.start.timeIntervalSinceReferenceDate)"
             }
         }
 
         var start: Date {
             switch self {
             case .food(_, let start), .workout(_, let start, _): start
+            case .sleep(let period): period.start
             }
         }
     }
@@ -78,7 +87,7 @@ struct FoodTimelineView: View {
                   start < day.interval.end, end > day.interval.start else { return nil }
             return .workout(workout, start, end)
         }
-        let entries = Dictionary(grouping: (foods + exercise).sorted {
+        let entries = Dictionary(grouping: (foods + exercise + sleepPeriods.map(Entry.sleep)).sorted {
             $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start
         }) { day.slot(containing: max($0.start, day.interval.start)) }
         let first = entries.keys.min() ?? day.calendar.date(byAdding: .hour, value: 8, to: day.interval.start) ?? day.interval.start
@@ -86,12 +95,12 @@ struct FoodTimelineView: View {
 
         NavigationStack {
             VStack(alignment: .leading, spacing: 0) {
-                header
+                header(hasFoods: !foods.isEmpty)
                 Divider()
                 timeline(day, entries: entries, initialSlot: day.slot(containing: initialSlot))
             }
             .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("Change food times")
+            .navigationTitle("Day timeline")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -107,6 +116,22 @@ struct FoodTimelineView: View {
                     workoutError = nil
                 } catch where !Task.isCancelled {
                     workoutError = "Couldn’t load Apple Health workouts."
+                } catch {}
+            }
+            .task(id: canReadSleep) {
+                guard canReadSleep else { return }
+                do {
+                    let result = try await health.timelineSleep(for: date)
+                    try Task.checkCancellation()
+                    sleepPeriods = result
+                    sleepError = nil
+                    if let first = result.first, jumpToSleep || foods.isEmpty {
+                        scrollPosition.scrollTo(id: day.slot(containing: max(first.start, day.interval.start)), anchor: .top)
+                    }
+                    jumpToSleep = false
+                } catch where !Task.isCancelled {
+                    sleepError = "Couldn’t load Apple Health sleep."
+                    jumpToSleep = false
                 } catch {}
             }
             .sheet(item: $editingLog) { log in
@@ -182,14 +207,16 @@ struct FoodTimelineView: View {
         return nil
     }
 
-    private var header: some View {
+    private func header(hasFoods: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(date.formatted(.dateTime.weekday(.wide).day().month(.wide)))
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
-            Text("Hold and drag a food to move it, or tap to set an exact time.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            if hasFoods {
+                Text("Hold and drag a food to move it, or tap to set an exact time.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
             if health.available && !canReadWorkouts {
                 Button("Show Apple Health workouts", systemImage: "heart.text.square") {
                     requestingWorkouts = true
@@ -200,10 +227,29 @@ struct FoodTimelineView: View {
                     }
                 }
                 .font(.subheadline)
-                .disabled(requestingWorkouts)
+                .disabled(requestingWorkouts || requestingSleep)
             }
             if let workoutError {
                 Text(workoutError).font(.footnote).foregroundStyle(.secondary)
+            }
+            if health.available && !canReadSleep {
+                Button("Show Apple Health sleep", systemImage: "bed.double") {
+                    requestingSleep = true
+                    jumpToSleep = true
+                    Task {
+                        defer { requestingSleep = false }
+                        do { try await health.requestSleepAccess() }
+                        catch {
+                            jumpToSleep = false
+                            sleepError = error.localizedDescription
+                        }
+                    }
+                }
+                .font(.subheadline)
+                .disabled(requestingSleep || requestingWorkouts)
+            }
+            if let sleepError {
+                Text(sleepError).font(.footnote).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -236,6 +282,8 @@ struct FoodTimelineView: View {
                         foodCard(log, start: start)
                     case .workout(let workout, let start, let end):
                         workoutCard(workout, start: start, end: end)
+                    case .sleep(let period):
+                        sleepCard(period, day: day)
                     }
                 }
             }
@@ -266,6 +314,14 @@ struct FoodTimelineView: View {
         return card(name: workout.activity, detail: detail, icon: "figure.mixed.cardio", trailingIcon: "lock", tint: .teal)
             .accessibilityElement(children: .combine)
             .accessibilityHint("Fixed workout")
+    }
+
+    private func sleepCard(_ period: DateInterval, day: FoodTimelineDay) -> some View {
+        let start = period.start.formatted(date: period.start < day.interval.start ? .abbreviated : .omitted, time: .shortened)
+        let end = period.end.formatted(date: period.end >= day.interval.end ? .abbreviated : .omitted, time: .shortened)
+        return card(name: "Sleep", detail: "\(start) – \(end)", icon: "bed.double", trailingIcon: "lock", tint: .indigo)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Recorded in Apple Health")
     }
 
     private func card(name: String, detail: String, icon: String, trailingIcon: String, tint: Color) -> some View {

@@ -834,9 +834,9 @@ struct HomeView: View {
                         .disabled(deletingLogID != nil)
                 }
             }
-            if !selectedLogs.isEmpty {
+            if health.available || !selectedLogs.isEmpty {
                 Button { showingFoodTimeline = true } label: {
-                    Label("Change food times", systemImage: "calendar.day.timeline.left")
+                    Label("View day timeline", systemImage: "calendar.day.timeline.left")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)

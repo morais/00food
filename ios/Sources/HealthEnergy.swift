@@ -48,6 +48,7 @@ struct RestingEnergySummary {
     var bodyFatRequested = UserDefaults.standard.bool(forKey: "healthBodyFatRequested")
     var waterRequested = UserDefaults.standard.bool(forKey: "healthWaterRequested")
     private(set) var workoutAccessRequested = UserDefaults.standard.bool(forKey: "healthWorkoutAccessRequested")
+    private(set) var sleepAccessRequested = UserDefaults.standard.bool(forKey: "healthSleepAccessRequested")
     var profileDetailsRequested = UserDefaults.standard.bool(forKey: "healthProfileDetailsRequested")
     var errorMessage: String?
     var waterErrorMessage: String?
@@ -205,6 +206,8 @@ struct RestingEnergySummary {
     func requestSleepAccess() async throws {
         guard available else { throw FoodServiceError(message: "Apple Health is not available on this device") }
         try await store.requestAuthorization(toShare: [], read: [sleepAnalysis])
+        sleepAccessRequested = true
+        UserDefaults.standard.set(true, forKey: "healthSleepAccessRequested")
     }
 
     private func requestReadAuthorization(includeDietaryWrite: Bool = false, includeAllWrites: Bool = false) async throws {
@@ -630,19 +633,30 @@ struct RestingEnergySummary {
                 workoutsByDay = Self.isNoData(error) ? [:] : nil
             }
         }
-        var sleepMinutesByDay: [Date: Int] = [:]
+        var sleepByDay: [Date: [DateInterval]] = [:]
         if includeSleep {
             try Task.checkCancellation()
-            do { sleepMinutesByDay = try await dailySleepMinutes(in: window, calendar: calendar) }
-            catch {
+            do {
+                let periods = try await recordedSleep(from: start, to: queryEnd)
+                sleepByDay = SleepPeriods.byDay(periods, in: window, calendar: calendar)
+            } catch {
                 try Task.checkCancellation()
                 if requireAccessibleData && HealthQueryResult.isTemporarilyUnavailable(error) { throw error }
                 // Optional sleep data may be unavailable, including when read access was declined.
             }
         }
         try Task.checkCancellation()
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return window.days.map { date in
             let key = FoodDates.localDate(for: date, calendar: calendar)
+            let sleep = sleepByDay[date]
+            let periods = sleep?.compactMap { period -> DailySleepPeriod? in
+                let start = formatter.string(from: period.start)
+                let end = formatter.string(from: period.end)
+                guard start != end else { return nil }
+                return DailySleepPeriod(startedAt: start, endedAt: end)
+            }
             return DailyHealthDay(localDate: key,
                                   activeKcal: active[key].map { max(0, Int($0.rounded())) },
                                   restingKcal: resting[key].map { max(0, Int($0.rounded())) },
@@ -650,22 +664,37 @@ struct RestingEnergySummary {
                                   weightKg: weights[key], bodyFatPercent: fat[key],
                                   workouts: workoutsByDay.map { Array(($0[key] ?? []).prefix(100)) },
                                   workoutsTruncated: workoutsByDay.map { ($0[key]?.count ?? 0) > 100 },
-                                  sleepMinutes: sleepMinutesByDay[date])
+                                  sleepMinutes: sleep.map { Int(($0.reduce(0) { $0 + $1.duration } / 60).rounded()) },
+                                  sleepPeriods: periods.map { Array($0.prefix(DailySleepPeriod.maximumPerDay)) },
+                                  sleepPeriodsTruncated: periods.map { $0.count > DailySleepPeriod.maximumPerDay })
         }
     }
 
-    private func dailySleepMinutes(in window: DailyFeedbackHealthWindow, calendar: Calendar) async throws -> [Date: Int] {
-        let dates = HKQuery.predicateForSamples(withStart: window.start, end: window.queryEnd, options: [])
+    func timelineSleep(for day: Date) async throws -> [DateInterval] {
+        let calendar = Calendar.current
+        guard available, let interval = calendar.dateInterval(of: .day, for: day) else { return [] }
+        // Adjacent days include sleep stages on both sides of midnight.
+        let start = calendar.startOfDay(for: interval.start.addingTimeInterval(-1))
+        let end = calendar.dateInterval(of: .day, for: interval.end)?.end ?? interval.end
+        return try await HealthQueryResult.read(noData: []) {
+            try await recordedSleep(from: start, to: end)
+                .filter { $0.start < interval.end && $0.end > interval.start }
+        }
+    }
+
+    private func recordedSleep(from start: Date, to end: Date) async throws -> [DateInterval] {
+        let dates = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
         let asleep = HKCategoryValueSleepAnalysis.predicateForSamples(equalTo: HKCategoryValueSleepAnalysis.allAsleepValues)
         let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [dates, asleep])
         let query = HKSampleQueryDescriptor(predicates: [.categorySample(type: sleepAnalysis, predicate: predicate)],
                                             sortDescriptors: [])
         let samples = try await query.result(for: store)
+        try Task.checkCancellation()
         let intervals = samples.compactMap { sample -> DateInterval? in
-            guard sample.startDate < sample.endDate else { return nil }
+            guard sample.startDate < sample.endDate, sample.startDate < end, sample.endDate > start else { return nil }
             return DateInterval(start: sample.startDate, end: sample.endDate)
         }
-        return DailySleepTotals.minutesByDay(asleepIntervals: intervals, in: window, calendar: calendar)
+        return SleepPeriods.merged(intervals)
     }
 
     private func dailyReviewWorkouts(from start: Date, to end: Date, completedBy: Date? = nil) async throws -> [String: [DailyWorkoutSummary]] {

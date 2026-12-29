@@ -58,15 +58,15 @@ struct SettingsView: View {
                         }
                         Text("Optional. Shares workout type, time, duration, recorded calories and distance with new daily review requests. Workout calories are already included in active energy. Switching this off stops future uploads of workout details; previously shared reviews remain available.")
                             .font(.footnote).foregroundStyle(.secondary)
-                        Toggle("Share sleep duration with agent", isOn: Binding(
-                            get: { store.shareSleepDurationWithAgent },
+                        Toggle("Share sleep periods with agent", isOn: Binding(
+                            get: { store.shareSleepPeriodsWithAgent },
                             set: { setSleepSharing($0) }
                         ))
                         .disabled(requestingSleepAccess || requestingWorkoutAccess || !health.available)
                         if requestingSleepAccess {
                             ProgressView("Requesting sleep access…").font(.footnote)
                         }
-                        Text("Optional. Shares recorded Apple Health minutes asleep per calendar day with new feedback requests. Turning this off stops future sleep uploads. Previously shared summaries remain in your 00Food account.")
+                        Text("Optional. Shares the start and end times of recorded Apple Health sleep periods and daily minutes asleep with new feedback requests. Turning this off stops future sleep uploads. Previously shared summaries remain in your 00Food account.")
                             .font(.footnote).foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Review instructions").font(.subheadline.weight(.semibold))
@@ -141,7 +141,7 @@ struct SettingsView: View {
     }
 
     private func setSleepSharing(_ enabled: Bool) {
-        guard enabled else { store.setShareSleepDurationWithAgent(false); return }
+        guard enabled else { store.setShareSleepPeriodsWithAgent(false); return }
         guard !requestingSleepAccess, let accountId = store.accountId else { return }
         requestingSleepAccess = true
         Task {
@@ -149,7 +149,7 @@ struct SettingsView: View {
             do {
                 try await health.requestSleepAccess()
                 guard store.accountId == accountId, store.dailyFeedbackEnabled else { return }
-                store.setShareSleepDurationWithAgent(true)
+                store.setShareSleepPeriodsWithAgent(true)
             } catch { errorText = error.localizedDescription }
         }
     }
