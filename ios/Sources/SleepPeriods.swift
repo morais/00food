@@ -1,11 +1,10 @@
 import Foundation
 
 enum SleepPeriods {
-    static func merged(_ intervals: [DateInterval]) -> [DateInterval] {
+    static func merged(_ intervals: [DateInterval], maximumGap: TimeInterval = 0) -> [DateInterval] {
         var merged: [DateInterval] = []
-        // Join adjacent sleep stages and overlapping sources while preserving gaps.
         for interval in intervals.sorted(by: { $0.start < $1.start }) where interval.duration > 0 {
-            if let last = merged.last, interval.start <= last.end {
+            if let last = merged.last, interval.start.timeIntervalSince(last.end) <= maximumGap {
                 merged[merged.count - 1].end = max(last.end, interval.end)
             } else {
                 merged.append(interval)

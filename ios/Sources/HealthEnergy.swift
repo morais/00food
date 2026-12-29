@@ -677,7 +677,9 @@ struct RestingEnergySummary {
         let start = calendar.startOfDay(for: interval.start.addingTimeInterval(-1))
         let end = calendar.dateInterval(of: .day, for: interval.end)?.end ?? interval.end
         return try await HealthQueryResult.read(noData: []) {
-            try await recordedSleep(from: start, to: end)
+            let periods = try await recordedSleep(from: start, to: end)
+            // Group brief gaps between stages for display. Reviews use the recorded intervals.
+            return SleepPeriods.merged(periods, maximumGap: 2 * 60)
                 .filter { $0.start < interval.end && $0.end > interval.start }
         }
     }
