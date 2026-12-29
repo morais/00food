@@ -1,5 +1,67 @@
 import SwiftUI
 
+struct FoodTimelinePeriod: Hashable {
+    enum Kind: Hashable {
+        case sleep
+        case workout(name: String, type: UInt)
+
+        var sortOrder: UInt {
+            switch self {
+            case .sleep: 0
+            case .workout(_, let type): type
+            }
+        }
+    }
+
+    struct Placement {
+        let period: FoodTimelinePeriod
+        let column: Int
+        let columnCount: Int
+    }
+
+    let kind: Kind
+    let interval: DateInterval
+
+    static func combined(_ recordings: [FoodTimelinePeriod], overlapping day: DateInterval) -> [FoodTimelinePeriod] {
+        Dictionary(grouping: recordings, by: \.kind).flatMap { kind, periods in
+            HealthPeriods.merged(periods.map(\.interval), maximumGap: HealthPeriods.maximumTimelineGap)
+                .filter { $0.start < day.end && $0.end > day.start }
+                .map { FoodTimelinePeriod(kind: kind, interval: $0) }
+        }.sorted(by: startsBefore)
+    }
+
+    static func placements(for periods: [FoodTimelinePeriod]) -> [Placement] {
+        // Only periods in the same overlapping group share horizontal space.
+        var groups: [[FoodTimelinePeriod]] = []
+        var groupEnd: Date?
+        for period in periods.sorted(by: startsBefore) {
+            if let groupEnd, period.interval.start < groupEnd {
+                groups[groups.count - 1].append(period)
+            } else {
+                groups.append([period])
+            }
+            groupEnd = max(groupEnd ?? period.interval.end, period.interval.end)
+        }
+        return groups.flatMap { group in
+            var columnEnds: [Date] = []
+            let columns = group.map { period in
+                if let column = columnEnds.firstIndex(where: { $0 <= period.interval.start }) {
+                    columnEnds[column] = period.interval.end
+                    return column
+                }
+                columnEnds.append(period.interval.end)
+                return columnEnds.count - 1
+            }
+            return zip(group, columns).map { Placement(period: $0, column: $1, columnCount: columnEnds.count) }
+        }
+    }
+
+    private static func startsBefore(_ lhs: FoodTimelinePeriod, _ rhs: FoodTimelinePeriod) -> Bool {
+        if lhs.interval.start != rhs.interval.start { return lhs.interval.start < rhs.interval.start }
+        return lhs.kind.sortOrder < rhs.kind.sortOrder
+    }
+}
+
 struct FoodTimelineDay {
     let interval: DateInterval
     let calendar: Calendar
@@ -50,8 +112,9 @@ struct FoodTimelineView: View {
     @Environment(HealthEnergy.self) private var health
     @Environment(\.dismiss) private var dismiss
     @ScaledMetric(relativeTo: .caption) private var timeGutter: CGFloat = 66
-    @State private var workouts: [DailyWorkoutSummary] = []
+    @State private var workouts: [FoodTimelinePeriod] = []
     @State private var requestingWorkouts = false
+    @State private var jumpToWorkouts = false
     @State private var sleepPeriods: [DateInterval] = []
     @State private var requestingSleep = false
     @State private var jumpToSleep = false
@@ -74,36 +137,18 @@ struct FoodTimelineView: View {
 
     private var canReadSleep: Bool { health.available && health.sleepAccessRequested }
 
-    private enum Entry {
-        case food(FoodLog, Date)
-        case workout(DailyWorkoutSummary, Date, Date)
-
-        var id: String {
-            switch self {
-            case .food(let log, _): "food-\(log.id)"
-            case .workout(let workout, _, _): "workout-\(workout.id)"
-            }
-        }
-
-        var start: Date {
-            switch self {
-            case .food(_, let start), .workout(_, let start, _): start
-            }
-        }
+    private struct FoodEntry {
+        let log: FoodLog
+        let start: Date
     }
 
     var body: some View {
         let day = FoodTimelineDay(day: date)
-        let foods = store.logs(on: date).map { Entry.food($0, day.time(for: $0)) }
-        let exercise = workouts.compactMap { workout -> Entry? in
-            guard let start = FoodDates.parseTimestamp(workout.startedAt),
-                  let end = FoodDates.parseTimestamp(workout.endedAt),
-                  start < day.interval.end, end > day.interval.start else { return nil }
-            return .workout(workout, start, end)
-        }
-        let entries = Dictionary(grouping: (foods + exercise).sorted {
-            $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start
-        }) { day.slot(containing: max($0.start, day.interval.start)) }
+        let foods = store.logs(on: date).map { FoodEntry(log: $0, start: day.time(for: $0)) }
+        let entries = Dictionary(grouping: foods.sorted {
+            $0.start == $1.start ? $0.log.id < $1.log.id : $0.start < $1.start
+        }) { day.slot(containing: $0.start) }
+        let periods = FoodTimelinePeriod.placements(for: sleepPeriods.map { FoodTimelinePeriod(kind: .sleep, interval: $0) } + workouts)
         let first = entries.keys.min() ?? day.calendar.date(byAdding: .hour, value: 8, to: day.interval.start) ?? day.interval.start
         let initialSlot = day.calendar.dateInterval(of: .hour, for: first)?.start ?? first
 
@@ -111,7 +156,7 @@ struct FoodTimelineView: View {
             VStack(alignment: .leading, spacing: 0) {
                 header(hasFoods: !foods.isEmpty)
                 Divider()
-                timeline(day, entries: entries, initialSlot: day.slot(containing: initialSlot))
+                timeline(day, entries: entries, periods: periods, initialSlot: day.slot(containing: initialSlot))
             }
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("Day timeline")
@@ -128,8 +173,15 @@ struct FoodTimelineView: View {
                     try Task.checkCancellation()
                     workouts = result
                     workoutError = nil
+                    if jumpToWorkouts {
+                        scroll(to: result.first?.interval.start, on: day)
+                    } else if foods.isEmpty {
+                        scrollToFirstHealthPeriod(on: day)
+                    }
+                    jumpToWorkouts = false
                 } catch where !Task.isCancelled {
                     workoutError = "Couldn’t load Apple Health workouts."
+                    jumpToWorkouts = false
                 } catch {}
             }
             .task(id: canReadSleep) {
@@ -139,8 +191,10 @@ struct FoodTimelineView: View {
                     try Task.checkCancellation()
                     sleepPeriods = result
                     sleepError = nil
-                    if let first = result.first, jumpToSleep || foods.isEmpty {
-                        scrollPosition.scrollTo(id: day.slot(containing: max(first.start, day.interval.start)), anchor: .top)
+                    if jumpToSleep {
+                        scroll(to: result.first?.start, on: day)
+                    } else if foods.isEmpty {
+                        scrollToFirstHealthPeriod(on: day)
                     }
                     jumpToSleep = false
                 } catch where !Task.isCancelled {
@@ -159,7 +213,17 @@ struct FoodTimelineView: View {
         }
     }
 
-    private func timeline(_ day: FoodTimelineDay, entries: [Date: [Entry]], initialSlot: Date) -> some View {
+    private func scrollToFirstHealthPeriod(on day: FoodTimelineDay) {
+        scroll(to: [sleepPeriods.first?.start, workouts.first?.interval.start].compactMap { $0 }.min(), on: day)
+    }
+
+    private func scroll(to time: Date?, on day: FoodTimelineDay) {
+        guard let time else { return }
+        scrollPosition.scrollTo(id: day.slot(containing: max(time, day.interval.start)), anchor: .top)
+    }
+
+    private func timeline(_ day: FoodTimelineDay, entries: [Date: [FoodEntry]],
+                          periods: [FoodTimelinePeriod.Placement], initialSlot: Date) -> some View {
         ScrollView {
             VStack(spacing: 0) {
                 ForEach(day.slots, id: \.self) { time in
@@ -178,7 +242,7 @@ struct FoodTimelineView: View {
                         Color.clear
                             .onChange(of: frames, initial: true) { _, frames in slotFrames = frames }
                             .accessibilityHidden(true)
-                        sleepBands(on: day, frames: frames, occupiedSlots: entries.keys.sorted())
+                        periodBands(periods, on: day, frames: frames, occupiedSlots: entries.keys.sorted())
                     }
                 }
                 .allowsHitTesting(false)
@@ -238,10 +302,14 @@ struct FoodTimelineView: View {
             if health.available && !canReadWorkouts {
                 Button("Show Apple Health workouts", systemImage: "heart.text.square") {
                     requestingWorkouts = true
+                    jumpToWorkouts = true
                     Task {
                         defer { requestingWorkouts = false }
                         do { try await health.requestWorkoutAccess() }
-                        catch { workoutError = error.localizedDescription }
+                        catch {
+                            jumpToWorkouts = false
+                            workoutError = error.localizedDescription
+                        }
                     }
                 }
                 .font(.subheadline)
@@ -275,7 +343,7 @@ struct FoodTimelineView: View {
         .padding(.vertical, 12)
     }
 
-    private func slot(_ time: Date, entries: [Entry], day: FoodTimelineDay) -> some View {
+    private func slot(_ time: Date, entries: [FoodEntry], day: FoodTimelineDay) -> some View {
         let hour = day.calendar.component(.minute, from: time) == 0
         let active = targetedSlot == time
         return HStack(alignment: .top, spacing: 8) {
@@ -294,13 +362,8 @@ struct FoodTimelineView: View {
                     .fill(active ? Color.accentColor : Color(uiColor: .separator).opacity(hour ? 0.75 : 0.26))
                     .frame(height: 1)
                     .accessibilityHidden(true)
-                ForEach(entries, id: \.id) { entry in
-                    switch entry {
-                    case .food(let log, let start):
-                        foodCard(log, start: start)
-                    case .workout(let workout, let start, let end):
-                        workoutCard(workout, start: start, end: end)
-                    }
+                ForEach(entries, id: \.log.id) { entry in
+                    foodCard(entry.log, start: entry.start)
                 }
             }
             .padding(.bottom, entries.isEmpty ? 0 : 4)
@@ -325,31 +388,28 @@ struct FoodTimelineView: View {
                                  operationsOutsideApp: .init(allowCopy: false)))
     }
 
-    private func workoutCard(_ workout: DailyWorkoutSummary, start: Date, end: Date) -> some View {
-        let detail = "\(start.formatted(date: .omitted, time: .shortened)) – \(end.formatted(date: .omitted, time: .shortened))"
-        return card(name: workout.activity, detail: detail, icon: "figure.mixed.cardio", trailingIcon: "lock", tint: .teal)
-            .accessibilityElement(children: .combine)
-            .accessibilityHint("Fixed workout")
-    }
-
     @ViewBuilder
-    private func sleepBands(on day: FoodTimelineDay, frames: [Date: CGRect], occupiedSlots: [Date]) -> some View {
+    private func periodBands(_ placements: [FoodTimelinePeriod.Placement], on day: FoodTimelineDay,
+                             frames: [Date: CGRect], occupiedSlots: [Date]) -> some View {
         if let firstRow = frames[day.interval.start] {
             let left = firstRow.minX + min(timeGutter, 100) + 8
             let width = max(0, firstRow.maxX - left)
             let occupiedRows = occupiedSlots.compactMap { frames[$0] }
-            ForEach(sleepPeriods, id: \.start) { period in
-                if let span = day.verticalSpan(for: period, in: frames) {
-                    sleepBand(period, day: day, span: span, width: width,
-                              labelSpace: sleepLabelSpace(in: span, avoiding: occupiedRows))
-                        .offset(x: left, y: span.lowerBound)
+            ForEach(placements, id: \.period) { placement in
+                if let span = day.verticalSpan(for: placement.period.interval, in: frames) {
+                    let columnCount = CGFloat(placement.columnCount)
+                    let spacing = min(4, width / (2 * columnCount))
+                    let columnWidth = (width - spacing * (columnCount - 1)) / columnCount
+                    periodBand(placement.period, day: day, span: span, width: columnWidth,
+                               labelSpace: periodLabelSpace(in: span, avoiding: occupiedRows))
+                        .offset(x: left + CGFloat(placement.column) * (columnWidth + spacing), y: span.lowerBound)
                 }
             }
         }
     }
 
-    private func sleepLabelSpace(in span: Range<CGFloat>, avoiding rows: [CGRect]) -> Range<CGFloat>? {
-        // Keep the label clear of any meal or workout cards within the band.
+    private func periodLabelSpace(in span: Range<CGFloat>, avoiding rows: [CGRect]) -> Range<CGFloat>? {
+        // Keep the label clear of food cards drawn over the band.
         var spaces: [Range<CGFloat>] = []
         var top = span.lowerBound
         for row in rows where row.maxY > span.lowerBound && row.minY < span.upperBound {
@@ -361,23 +421,31 @@ struct FoodTimelineView: View {
         return spaces.first { height($0) >= 48 } ?? spaces.max { height($0) < height($1) }
     }
 
-    private func sleepBand(_ period: DateInterval, day: FoodTimelineDay, span: Range<CGFloat>, width: CGFloat,
-                           labelSpace: Range<CGFloat>?) -> some View {
-        let start = period.start.formatted(date: period.start < day.interval.start ? .abbreviated : .omitted, time: .shortened)
-        let end = period.end.formatted(date: period.end >= day.interval.end ? .abbreviated : .omitted, time: .shortened)
+    private func periodBand(_ period: FoodTimelinePeriod, day: FoodTimelineDay, span: Range<CGFloat>, width: CGFloat,
+                            labelSpace: Range<CGFloat>?) -> some View {
+        let appearance: (title: String, icon: String, tint: Color) = switch period.kind {
+        case .sleep: (String(localized: "Sleep"), "bed.double", .indigo)
+        case .workout(let name, _): (name, "figure.mixed.cardio", .teal)
+        }
+        let interval = period.interval
+        let start = interval.start.formatted(date: interval.start < day.interval.start ? .abbreviated : .omitted, time: .shortened)
+        let end = interval.end.formatted(date: interval.end >= day.interval.end ? .abbreviated : .omitted, time: .shortened)
         let detail = "\(start) – \(end)"
         let shape = RoundedRectangle(cornerRadius: 9)
-        return shape.fill(.indigo.opacity(0.14))
-            .overlay { shape.strokeBorder(.indigo.opacity(0.35)) }
+        return shape.fill(appearance.tint.opacity(0.14))
+            .overlay { shape.strokeBorder(appearance.tint.opacity(0.35)) }
             .frame(width: width, height: span.upperBound - span.lowerBound)
             .overlay(alignment: .topLeading) {
                 if let labelSpace {
                     ViewThatFits(in: .vertical) {
-                        cardContents(name: "Sleep", detail: detail, icon: "bed.double", trailingIcon: "lock", tint: .indigo)
+                        cardContents(name: appearance.title, detail: detail, icon: appearance.icon,
+                                     trailingIcon: "lock", tint: appearance.tint)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 7)
-                        Label("Sleep", systemImage: "bed.double")
+                        Label(appearance.title, systemImage: appearance.icon)
                             .font(.caption.weight(.semibold))
+                            .labelStyle(.tintedIcon(appearance.tint))
+                            .lineLimit(1)
                             .padding(.horizontal, 10)
                         Color.clear.frame(height: 0)
                     }
@@ -387,7 +455,7 @@ struct FoodTimelineView: View {
             }
             .clipShape(shape)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Sleep, \(detail)")
+            .accessibilityLabel("\(appearance.title), \(detail)")
             .accessibilityHint("Recorded in Apple Health")
     }
 
@@ -397,6 +465,7 @@ struct FoodTimelineView: View {
             .padding(.vertical, 7)
             .frame(minHeight: 44)
             .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+            .background(Color(uiColor: .systemGroupedBackground), in: RoundedRectangle(cornerRadius: 9))
             .contentShape(Rectangle())
     }
 

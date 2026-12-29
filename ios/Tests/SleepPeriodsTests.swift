@@ -21,10 +21,10 @@ final class SleepPeriodsTests: XCTestCase {
             DateInterval(start: date(14, 5), end: date(14, 6)),
             DateInterval(start: date(14, 13), end: date(14, 14)),
         ]
-        let periods = SleepPeriods.merged(intervals)
+        let periods = HealthPeriods.merged(intervals)
         let nap = DateInterval(start: date(14, 13), end: date(14, 14))
         XCTAssertEqual(periods, [DateInterval(start: date(13, 22), end: date(14, 7)), nap])
-        XCTAssertEqual(SleepPeriods.byDay(periods, in: window, calendar: calendar), [
+        XCTAssertEqual(HealthPeriods.byDay(periods, in: window, calendar: calendar), [
             date(13): [DateInterval(start: date(13, 22), end: date(14))],
             date(14): [DateInterval(start: date(14), end: date(14, 7)), nap],
         ])
@@ -35,7 +35,7 @@ final class SleepPeriodsTests: XCTestCase {
         let window = try XCTUnwrap(DailyFeedbackHealthWindow(from: capture, through: capture,
                                                             capturedAt: capture, calendar: calendar))
         let intervals = [DateInterval(start: date(24, 23), end: date(25, 7))]
-        let periods = SleepPeriods.byDay(intervals, in: window, calendar: calendar)
+        let periods = HealthPeriods.byDay(intervals, in: window, calendar: calendar)
         XCTAssertEqual(periods[date(25)], [DateInterval(start: date(25), end: capture)])
         XCTAssertEqual(periods[date(25)]?.first?.duration, 300 * 60)
     }
@@ -47,8 +47,8 @@ final class SleepPeriodsTests: XCTestCase {
         let nap = DateInterval(start: morning.end.addingTimeInterval(10 * 60), end: date(14, 8))
         let recordings = [nap, morning, overnight]
 
-        XCTAssertEqual(SleepPeriods.merged(recordings), [overnight, morning, nap])
-        XCTAssertEqual(SleepPeriods.merged(recordings, maximumGap: 2 * 60),
+        XCTAssertEqual(HealthPeriods.merged(recordings), [overnight, morning, nap])
+        XCTAssertEqual(HealthPeriods.merged(recordings, maximumGap: HealthPeriods.maximumTimelineGap),
                        [DateInterval(start: overnight.start, end: morning.end), nap])
     }
 

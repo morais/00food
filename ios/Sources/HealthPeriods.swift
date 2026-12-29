@@ -1,6 +1,8 @@
 import Foundation
 
-enum SleepPeriods {
+enum HealthPeriods {
+    static let maximumTimelineGap: TimeInterval = 2 * 60
+
     static func merged(_ intervals: [DateInterval], maximumGap: TimeInterval = 0) -> [DateInterval] {
         var merged: [DateInterval] = []
         for interval in intervals.sorted(by: { $0.start < $1.start }) where interval.duration > 0 {

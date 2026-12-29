@@ -638,7 +638,7 @@ struct RestingEnergySummary {
             try Task.checkCancellation()
             do {
                 let periods = try await recordedSleep(from: start, to: queryEnd)
-                sleepByDay = SleepPeriods.byDay(periods, in: window, calendar: calendar)
+                sleepByDay = HealthPeriods.byDay(periods, in: window, calendar: calendar)
             } catch {
                 try Task.checkCancellation()
                 if requireAccessibleData && HealthQueryResult.isTemporarilyUnavailable(error) { throw error }
@@ -671,17 +671,22 @@ struct RestingEnergySummary {
     }
 
     func timelineSleep(for day: Date) async throws -> [DateInterval] {
-        let calendar = Calendar.current
-        guard available, let interval = calendar.dateInterval(of: .day, for: day) else { return [] }
-        // Adjacent days include sleep stages on both sides of midnight.
-        let start = calendar.startOfDay(for: interval.start.addingTimeInterval(-1))
-        let end = calendar.dateInterval(of: .day, for: interval.end)?.end ?? interval.end
+        guard let (interval, context) = timelineIntervals(for: day) else { return [] }
         return try await HealthQueryResult.read(noData: []) {
-            let periods = try await recordedSleep(from: start, to: end)
+            let periods = try await recordedSleep(from: context.start, to: context.end)
             // Group brief gaps between stages for display. Reviews use the recorded intervals.
-            return SleepPeriods.merged(periods, maximumGap: 2 * 60)
+            return HealthPeriods.merged(periods, maximumGap: HealthPeriods.maximumTimelineGap)
                 .filter { $0.start < interval.end && $0.end > interval.start }
         }
+    }
+
+    private func timelineIntervals(for day: Date) -> (day: DateInterval, context: DateInterval)? {
+        let calendar = Calendar.current
+        guard available, let interval = calendar.dateInterval(of: .day, for: day) else { return nil }
+        // Adjacent days supply the full context for periods grouped across midnight.
+        let start = calendar.startOfDay(for: interval.start.addingTimeInterval(-1))
+        let end = calendar.dateInterval(of: .day, for: interval.end)?.end ?? interval.end
+        return (interval, DateInterval(start: start, end: end))
     }
 
     private func recordedSleep(from start: Date, to end: Date) async throws -> [DateInterval] {
@@ -696,7 +701,7 @@ struct RestingEnergySummary {
             guard sample.startDate < sample.endDate, sample.startDate < end, sample.endDate > start else { return nil }
             return DateInterval(start: sample.startDate, end: sample.endDate)
         }
-        return SleepPeriods.merged(intervals)
+        return HealthPeriods.merged(intervals)
     }
 
     private func dailyReviewWorkouts(from start: Date, to end: Date, completedBy: Date? = nil) async throws -> [String: [DailyWorkoutSummary]] {
@@ -710,14 +715,17 @@ struct RestingEnergySummary {
         return days
     }
 
-    func timelineWorkouts(for day: Date) async throws -> [DailyWorkoutSummary] {
-        guard available, let interval = Calendar.current.dateInterval(of: .day, for: day) else { return [] }
-        do {
-            let workouts = try await workouts(from: interval.start, to: interval.end, options: [])
-            let formatter = ISO8601DateFormatter()
-            return workouts.map { workoutSummary($0, formatter: formatter) }
-        } catch where Self.isNoData(error) {
-            return []
+    func timelineWorkouts(for day: Date) async throws -> [FoodTimelinePeriod] {
+        guard let (interval, context) = timelineIntervals(for: day) else { return [] }
+        return try await HealthQueryResult.read(noData: []) {
+            let samples = try await workouts(from: context.start, to: context.end, options: [])
+            let recordings = samples.compactMap { workout -> FoodTimelinePeriod? in
+                guard workout.startDate < workout.endDate else { return nil }
+                let activity = workout.workoutActivityType
+                return FoodTimelinePeriod(kind: .workout(name: activity.dailyReviewName, type: activity.rawValue),
+                    interval: DateInterval(start: workout.startDate, end: workout.endDate))
+            }
+            return FoodTimelinePeriod.combined(recordings, overlapping: interval)
         }
     }
 
