@@ -45,6 +45,7 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
     var dailyFeedbackEnabled = false
     private(set) var dailyReviewInstructions = ""
     private(set) var shareWorkoutDetailsWithAgent = false
+    private(set) var shareSleepDurationWithAgent = false
     private(set) var dismissedDailyFeedbackCard: String?
     var connections: [MCPConnection] = []
     var hasLoadedConnections = false
@@ -152,6 +153,17 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
         UserDefaults.standard.set(enabled, forKey: "dailyFeedback.shareWorkouts.\(accountId)")
     }
 
+    func setShareSleepDurationWithAgent(_ enabled: Bool) {
+        guard let accountId else { return }
+        shareSleepDurationWithAgent = enabled
+        UserDefaults.standard.set(enabled, forKey: "dailyFeedback.shareSleep.\(accountId)")
+    }
+
+    private var feedbackHealthSharing: DailyHealthSharing {
+        DailyHealthSharing(reviewsEnabled: dailyFeedbackEnabled, shareWorkouts: shareWorkoutDetailsWithAgent,
+                           shareSleep: shareSleepDurationWithAgent)
+    }
+
     func requestDailyFeedback(_ upload: DailyFeedbackUpload) throws {
         if let existing = dailyFeedback.first(where: { $0.localDate == upload.localDate && $0.isMidday == (upload.kind == "midday") }) {
             guard upload.replacesRequestId == existing.id,
@@ -159,8 +171,7 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
         } else if upload.replacesRequestId != nil { return }
         var upload = upload
         upload.userInstructions = dailyReviewInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
-        upload.healthDays = DailyWorkoutSharing.filter(upload.healthDays, reviewsEnabled: dailyFeedbackEnabled,
-                                                       sharingEnabled: shareWorkoutDetailsWithAgent)
+        upload.healthDays = feedbackHealthSharing.filter(upload.healthDays)
         let now = Self.now()
         let request = DailyFeedbackRequest(id: upload.id, localDate: upload.localDate,
                                            state: "pending", feedback: nil,
@@ -179,8 +190,10 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
         let calendar = Calendar.current
         let healthStart = calendar.date(byAdding: .day, value: -6, to: first) ?? first
         let accountToken = token
+        let sharing = feedbackHealthSharing
         let healthHistory = try await health.dailyFeedbackHealth(from: healthStart, through: last,
-                                                                includeWorkouts: dailyFeedbackEnabled && shareWorkoutDetailsWithAgent,
+                                                                includeWorkouts: sharing.includeWorkouts,
+                                                                includeSleep: sharing.includeSleep,
                                                                 requireAccessibleData: requireAccessibleHealth)
         try Task.checkCancellation()
         guard token == accountToken, includeHistory || dailyFeedbackEnabled else { return 0 }
@@ -222,8 +235,9 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
         let key = FoodDates.localDate(for: date)
         let previousID = replaceExisting ? dailyFeedback.first { !$0.isMidday && $0.localDate == key }?.id : nil
         let firstKey = FoodDates.localDate(for: first)
+        let sharing = feedbackHealthSharing
         let healthDays = try await health.dailyFeedbackHealth(from: first, through: date,
-            includeWorkouts: dailyFeedbackEnabled && shareWorkoutDetailsWithAgent)
+            includeWorkouts: sharing.includeWorkouts, includeSleep: sharing.includeSleep)
             .filter { $0.localDate >= firstKey && $0.localDate <= key }
         guard token == accountToken,
               replaceExisting ? canRequestUpdatedDailyFeedback(on: date) : canRequestDailyFeedback(on: date) else { return false }
@@ -242,8 +256,9 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
         await health.refresh()
         let capturedAt = Date()
         let first = Calendar.current.date(byAdding: .day, value: -6, to: capturedAt) ?? capturedAt
+        let sharing = feedbackHealthSharing
         let days = try await health.dailyFeedbackHealth(from: first, through: capturedAt,
-            includeWorkouts: dailyFeedbackEnabled && shareWorkoutDetailsWithAgent, throughTime: capturedAt)
+            includeWorkouts: sharing.includeWorkouts, includeSleep: sharing.includeSleep, throughTime: capturedAt)
         guard token == accountToken else { return }
         let current = dailyFeedback.first { $0.isMidday && $0.localDate == FoodDates.localDate(for: capturedAt) }
         guard current?.id == previous?.id, current?.state != "pending" else { return }
@@ -569,6 +584,7 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
         dailyFeedback = []
         dailyReviewInstructions = ""
         shareWorkoutDetailsWithAgent = false
+        shareSleepDurationWithAgent = false
         dismissedDailyFeedbackCard = nil
         connections = []
         hasLoadedConnections = false
@@ -600,6 +616,7 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
         dailyFeedback = []
         dailyReviewInstructions = ""
         shareWorkoutDetailsWithAgent = false
+        shareSleepDurationWithAgent = false
         dismissedDailyFeedbackCard = nil
         connections = []
         hasLoadedConnections = false
@@ -615,7 +632,7 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
     private static func forgetAccountDefaults(_ accountId: String) {
         for key in ["dailyFeedback.enabled.\(accountId)", "dailyFeedback.enabledAt.\(accountId)",
                     "dailyFeedback.dismissedCard.\(accountId)", "dailyFeedback.instructions.\(accountId)",
-                    "dailyFeedback.shareWorkouts.\(accountId)"] {
+                    "dailyFeedback.shareWorkouts.\(accountId)", "dailyFeedback.shareSleep.\(accountId)"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
         HealthEnergy.forgetDietaryExport(for: accountId)
@@ -647,6 +664,9 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
         dailyFeedbackEnabled = accountId.map { UserDefaults.standard.bool(forKey: "dailyFeedback.enabled.\($0)") } ?? false
         shareWorkoutDetailsWithAgent = accountId.map {
             UserDefaults.standard.bool(forKey: "dailyFeedback.shareWorkouts.\($0)")
+        } ?? false
+        shareSleepDurationWithAgent = accountId.map {
+            UserDefaults.standard.bool(forKey: "dailyFeedback.shareSleep.\($0)")
         } ?? false
         dailyReviewInstructions = DailyReviewInstructions.limited(accountId.flatMap {
             UserDefaults.standard.string(forKey: "dailyFeedback.instructions.\($0)")
@@ -740,8 +760,7 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
         case .requestDailyFeedback(let upload):
             // Recheck sharing at transmission time: opting out also covers
             // reviews that were queued while offline before the setting changed.
-            let permittedDays = DailyWorkoutSharing.filter(upload.healthDays, reviewsEnabled: dailyFeedbackEnabled,
-                                                           sharingEnabled: shareWorkoutDetailsWithAgent)
+            let permittedDays = feedbackHealthSharing.filter(upload.healthDays)
             let healthDays = permittedDays.map { day -> [String: Any] in
                 var fields: [String: Any] = ["localDate": day.localDate,
                  "activeKcal": day.activeKcal as Any? ?? NSNull(),
@@ -759,6 +778,7 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
                     }
                     fields["workoutsTruncated"] = day.workoutsTruncated ?? false
                 }
+                if let sleepMinutes = day.sleepMinutes { fields["sleepMinutes"] = sleepMinutes }
                 return fields
             }
             var body: [String: Any] = [

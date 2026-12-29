@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { routeApi, type Env } from "../src/api";
 import type { Principal } from "../src/auth";
 import { dailyFeedbackContext, dateBefore, localToday, saveDailyFeedback, type DailyFeedbackRow } from "../src/dailyFeedback";
+import { routeMcp } from "../src/mcp";
 import { migratedD1, migrationsDir } from "./d1";
 
 const principal: Principal = { tenantId: "tenant", kind: "app", scopes: [], tokenHash: "app" };
@@ -43,7 +44,7 @@ describe("midday feedback", () => {
         .run(day, `${day}T00:00:00Z`, `${day}T00:00:00Z`);
       const request = { id: crypto.randomUUID(), localDate: day, timeZone: "UTC", kind: "midday", capturedAt,
         restingEstimateKcal: 1800, userInstructions: "Suggest dinner ideas.",
-        healthDays: [{ localDate: day, restingKcal: 700, activeKcal: 300, waterMl: 1000,
+        healthDays: [{ localDate: day, restingKcal: 700, activeKcal: 300, waterMl: 1000, sleepMinutes: 410,
           workouts: [{ id: crypto.randomUUID(), activity: "Walking", startedAt: `${day}T00:00:00Z`,
             endedAt: `${day}T00:00:00Z`, durationMinutes: 20, activeKcal: 100 }] }] };
       expect((await post(request)).status).toBe(201);
@@ -53,8 +54,17 @@ describe("midday feedback", () => {
       expect(context.reviewKind).toBe("midday");
       expect(context.userInstructions).toBe("Suggest dinner ideas.");
       expect(context.days.at(-1)).toMatchObject({ foodKcal: 300,
-        calorieBudget: { tdeeKcal: 2100, allowanceKcal: 1680 }, health: { restingKcal: 700, waterMl: 1000 } });
+        calorieBudget: { tdeeKcal: 2100, allowanceKcal: 1680 },
+        health: { restingKcal: 700, waterMl: 1000, sleepMinutes: 410 } });
       expect(context.reviewGuidance.join(" ")).toContain("day still in progress");
+      const agent = { ...principal, kind: "mcp", tokenHash: "agent", scopes: ["daily:read"] } satisfies Principal;
+      const toolResponse = await routeMcp(new Request("https://api.00food.com/mcp", {
+        method: "POST",
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
+          params: { name: "get_daily_feedback_request", arguments: { id: request.id } } }),
+      }), env, agent);
+      const toolResult = await toolResponse.json() as { result: { content: { text: string }[] } };
+      expect(JSON.parse(toolResult.result.content[0].text).context.days.at(-1).health.sleepMinutes).toBe(410);
       db.prepare("UPDATE food_logs SET kcal = 900 WHERE id = 'meal'").run();
       db.prepare("UPDATE profiles SET deficit_percent = 10 WHERE tenant_id = 'tenant'").run();
       context = await dailyFeedbackContext(env, row(request.id));

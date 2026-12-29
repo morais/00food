@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var showingAgentSetup = false
     @State private var connectionError: String?
     @State private var requestingWorkoutAccess = false
+    @State private var requestingSleepAccess = false
 
     var body: some View {
         NavigationStack {
@@ -51,11 +52,21 @@ struct SettingsView: View {
                             get: { store.shareWorkoutDetailsWithAgent },
                             set: { setWorkoutSharing($0) }
                         ))
-                        .disabled(requestingWorkoutAccess || !health.available)
+                        .disabled(requestingWorkoutAccess || requestingSleepAccess || !health.available)
                         if requestingWorkoutAccess {
                             ProgressView("Requesting workout access…").font(.footnote)
                         }
                         Text("Optional. Shares workout type, time, duration, recorded calories and distance with new daily review requests. Workout calories are already included in active energy. Switching this off stops future uploads of workout details; previously shared reviews remain available.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Toggle("Share sleep duration with agent", isOn: Binding(
+                            get: { store.shareSleepDurationWithAgent },
+                            set: { setSleepSharing($0) }
+                        ))
+                        .disabled(requestingSleepAccess || requestingWorkoutAccess || !health.available)
+                        if requestingSleepAccess {
+                            ProgressView("Requesting sleep access…").font(.footnote)
+                        }
+                        Text("Optional. Shares recorded Apple Health minutes asleep per calendar day with new feedback requests. Turning this off stops future sleep uploads. Previously shared summaries remain in your 00Food account.")
                             .font(.footnote).foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Review instructions").font(.subheadline.weight(.semibold))
@@ -125,6 +136,20 @@ struct SettingsView: View {
                 guard store.accountId == accountId, store.dailyFeedbackEnabled else { return }
                 // HealthKit doesn't disclose whether read access was declined.
                 store.setShareWorkoutDetailsWithAgent(true)
+            } catch { errorText = error.localizedDescription }
+        }
+    }
+
+    private func setSleepSharing(_ enabled: Bool) {
+        guard enabled else { store.setShareSleepDurationWithAgent(false); return }
+        guard !requestingSleepAccess, let accountId = store.accountId else { return }
+        requestingSleepAccess = true
+        Task {
+            defer { requestingSleepAccess = false }
+            do {
+                try await health.requestSleepAccess()
+                guard store.accountId == accountId, store.dailyFeedbackEnabled else { return }
+                store.setShareSleepDurationWithAgent(true)
             } catch { errorText = error.localizedDescription }
         }
     }

@@ -23,6 +23,17 @@ describe("daily review intake context", () => {
     expect(dailyFeedbackInput.parse({ ...request, userInstructions: "  Keep it brief.\n " }).userInstructions).toBe("Keep it brief.");
     expect(dailyFeedbackInput.safeParse({ ...request, userInstructions: "x".repeat(2001) }).success).toBe(false);
   });
+  it("accepts only a bounded count of minutes for the optional sleep total", () => {
+    const request = { id: crypto.randomUUID(), localDate: "2026-10-09", timeZone: "UTC" };
+    const input = (sleepMinutes?: number | null) => ({ ...request,
+      healthDays: [{ localDate: request.localDate, sleepMinutes }] });
+    expect(dailyFeedbackInput.parse(input(420)).healthDays[0].sleepMinutes).toBe(420);
+    expect(dailyFeedbackInput.parse(input()).healthDays[0].sleepMinutes).toBeUndefined();
+    expect(dailyFeedbackInput.parse(input(null)).healthDays[0].sleepMinutes).toBeNull();
+    for (const invalid of [-1, 420.5, 2000]) {
+      expect(dailyFeedbackInput.safeParse(input(invalid)).success).toBe(false);
+    }
+  });
   it("distinguishes goal completion from exact intake, preserves water above 2 L and missing data", async () => {
     const { db, d1 } = migratedD1();
     try {
@@ -43,7 +54,7 @@ describe("daily review intake context", () => {
         time_zone: "Europe/Lisbon", health_json: JSON.stringify([
           { localDate: "2026-10-06", waterMl: 1750 },
           { localDate: "2026-10-07", waterMl: 2000 },
-          { localDate: "2026-10-08", waterMl: 2750 },
+          { localDate: "2026-10-08", waterMl: 2750, sleepMinutes: 430 },
         ]), state: "pending", feedback_text: null, created_at: now, updated_at: now };
       const context = await dailyFeedbackContext({ DB: d1 } as Env, row);
       expect(context.userInstructions).toBe("");
@@ -56,7 +67,7 @@ describe("daily review intake context", () => {
         waterIntakeAtLeastMl: 2000, waterGoalMet: true });
       expect(day("2026-10-08")).toMatchObject({ fruitVegPortions: 5,
         fruitVegPortionsQualifier: "at_least", fruitVegGoalMet: true,
-        waterIntakeAtLeastMl: 2750, waterGoalMet: true, health: { waterMl: 2750 },
+        waterIntakeAtLeastMl: 2750, waterGoalMet: true, health: { waterMl: 2750, sleepMinutes: 430 },
         foodKcal: 800, pendingFoods: ["Dinner with fish"] });
       expect(day("2026-10-05")).toMatchObject({ health: null,
         waterIntakeAtLeastMl: null, waterGoalMet: null });
@@ -65,6 +76,7 @@ describe("daily review intake context", () => {
       expect(context.reviewGuidance.join(" ")).toContain("protein sources");
       expect(context.reviewGuidance.join(" ")).toContain("Do not invent nutrient quantities");
       expect(context.reviewGuidance.join(" ")).toContain("clickable Markdown citations");
+      expect(context.reviewGuidance.join(" ")).toContain("Sleep spanning midnight is split between dates");
       expect(context.referenceSources).toEqual([
         { title: "WHO — Healthy diet", url: "https://www.who.int/news-room/fact-sheets/detail/healthy-diet" },
         { title: "NHS — 5 A Day portion sizes", url: "https://www.nhs.uk/live-well/eat-well/5-a-day/portion-sizes/" },
