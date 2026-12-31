@@ -48,7 +48,7 @@ targets:
           - remote-notification
         FoodServerBaseURL: https://api.example.com
         NSCameraUsageDescription: "00Food uses the camera to capture a meal for an estimate you review."
-        NSHealthShareUsageDescription: "00Food reads height, biological sex, resting and active energy, weight, body-fat percentage, and water to show your daily balance and progress. You can display Apple Health workouts and sleep periods on your food timeline. Feedback requests send seven-day Health summaries to your private account for your connected agent. Sharing workout summaries and sharing sleep start and end times each require a separate choice in Settings."
+        NSHealthShareUsageDescription: "00Food reads height, biological sex, resting and active energy, weight, body-fat percentage, and water to show your daily balance and progress. You can display Apple Health workouts and sleep periods on your food timeline. Feedback requests send seven-day Health summaries to your private account for your connected agent. Workout summaries and sleep data, including sleep times, stages, and interruptions, each have a separate sharing setting."
         NSHealthUpdateUsageDescription: "00Food writes food calories as Dietary Energy and keeps their times in sync when you allow access. It writes water and manually logged weight when you log them. You can choose which Health permissions to grant."
         UIApplicationShortcutItems:
           - UIApplicationShortcutItemType: com.00food.quick-add.log

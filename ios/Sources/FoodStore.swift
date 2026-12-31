@@ -786,6 +786,15 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
                     fields["sleepPeriods"] = periods.map { ["startedAt": $0.startedAt, "endedAt": $0.endedAt] }
                     fields["sleepPeriodsTruncated"] = day.sleepPeriodsTruncated ?? false
                 }
+                if let night = day.nightlySleep {
+                    fields["nightlySleep"] = ["startedAt": night.startedAt, "endedAt": night.endedAt,
+                        "awakeMinutes": night.awakeMinutes as Any? ?? NSNull(),
+                        "interruptionCount": night.interruptionCount as Any? ?? NSNull(),
+                        "remMinutes": night.remMinutes as Any? ?? NSNull(),
+                        "coreMinutes": night.coreMinutes as Any? ?? NSNull(),
+                        "deepMinutes": night.deepMinutes as Any? ?? NSNull(),
+                        "unclassifiedMinutes": night.unclassifiedMinutes as Any? ?? NSNull()]
+                }
                 return fields
             }
             var body: [String: Any] = [

@@ -634,11 +634,19 @@ struct RestingEnergySummary {
             }
         }
         var sleepByDay: [Date: [DateInterval]] = [:]
+        var nightlySleepByDay: [Date: NightlySleepSummary] = [:]
         if includeSleep {
             try Task.checkCancellation()
             do {
-                let periods = try await recordedSleep(from: start, to: queryEnd)
+                // Include the previous evening for the first wake-up date. A short
+                // look-ahead helps identify a session that continued past the cutoff.
+                let contextStart = calendar.startOfDay(for: start.addingTimeInterval(-1))
+                let contextEnd = max(queryEnd, min(Date(), queryEnd.addingTimeInterval(NightlySleep.maximumSessionGap)))
+                let asleep = HKCategoryValueSleepAnalysis.allAsleepValues
+                let recordings = try await sleepRecordings(from: contextStart, to: contextEnd, stages: asleep.union([.awake]))
+                let periods = HealthPeriods.merged(recordings.filter { asleep.contains($0.stage) }.map(\.interval))
                 sleepByDay = HealthPeriods.byDay(periods, in: window, calendar: calendar)
+                nightlySleepByDay = NightlySleep.summaries(recordings, in: window, calendar: calendar)
             } catch {
                 try Task.checkCancellation()
                 if requireAccessibleData && HealthQueryResult.isTemporarilyUnavailable(error) { throw error }
@@ -666,7 +674,8 @@ struct RestingEnergySummary {
                                   workoutsTruncated: workoutsByDay.map { ($0[key]?.count ?? 0) > 100 },
                                   sleepMinutes: sleep.map { Int(($0.reduce(0) { $0 + $1.duration } / 60).rounded()) },
                                   sleepPeriods: periods.map { Array($0.prefix(DailySleepPeriod.maximumPerDay)) },
-                                  sleepPeriodsTruncated: periods.map { $0.count > DailySleepPeriod.maximumPerDay })
+                                  sleepPeriodsTruncated: periods.map { $0.count > DailySleepPeriod.maximumPerDay },
+                                  nightlySleep: nightlySleepByDay[date])
         }
     }
 
@@ -690,18 +699,24 @@ struct RestingEnergySummary {
     }
 
     private func recordedSleep(from start: Date, to end: Date) async throws -> [DateInterval] {
+        let recordings = try await sleepRecordings(from: start, to: end, stages: HKCategoryValueSleepAnalysis.allAsleepValues)
+        return HealthPeriods.merged(recordings.map(\.interval))
+    }
+
+    private func sleepRecordings(from start: Date, to end: Date,
+                                 stages: Set<HKCategoryValueSleepAnalysis>) async throws -> [SleepRecording] {
         let dates = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
-        let asleep = HKCategoryValueSleepAnalysis.predicateForSamples(equalTo: HKCategoryValueSleepAnalysis.allAsleepValues)
-        let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [dates, asleep])
+        let categories = HKCategoryValueSleepAnalysis.predicateForSamples(equalTo: stages)
+        let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [dates, categories])
         let query = HKSampleQueryDescriptor(predicates: [.categorySample(type: sleepAnalysis, predicate: predicate)],
                                             sortDescriptors: [])
         let samples = try await query.result(for: store)
         try Task.checkCancellation()
-        let intervals = samples.compactMap { sample -> DateInterval? in
-            guard sample.startDate < sample.endDate, sample.startDate < end, sample.endDate > start else { return nil }
-            return DateInterval(start: sample.startDate, end: sample.endDate)
+        return samples.compactMap { sample -> SleepRecording? in
+            guard let stage = HKCategoryValueSleepAnalysis(rawValue: sample.value),
+                  sample.startDate < sample.endDate, sample.startDate < end, sample.endDate > start else { return nil }
+            return SleepRecording(stage: stage, interval: DateInterval(start: sample.startDate, end: sample.endDate))
         }
-        return HealthPeriods.merged(intervals)
     }
 
     private func dailyReviewWorkouts(from start: Date, to end: Date, completedBy: Date? = nil) async throws -> [String: [DailyWorkoutSummary]] {

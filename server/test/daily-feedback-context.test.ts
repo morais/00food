@@ -48,6 +48,22 @@ describe("daily review intake context", () => {
       capturedAt: "2026-10-09T22:30:00Z", restingEstimateKcal: 1800 });
     expect(validHealthWindow(midday)).toBe(false);
   });
+  it("accepts an optional nightly summary only on its local wake date and before capture", () => {
+    const localDate = "2026-10-09";
+    const night = { startedAt: "2026-10-08T22:00:00Z", endedAt: "2026-10-09T06:00:00Z",
+      awakeMinutes: 20, interruptionCount: 2, remMinutes: 80, deepMinutes: null };
+    const request = { id: crypto.randomUUID(), localDate, timeZone: "Europe/Lisbon" };
+    const input = (extra = {}) => ({ ...request, healthDays: [{ localDate, nightlySleep: { ...night, ...extra } }] });
+    expect(dailyFeedbackInput.parse(input()).healthDays[0].nightlySleep).toEqual(night);
+    expect(validHealthWindow(dailyFeedbackInput.parse(input()))).toBe(true);
+    expect(validHealthWindow(dailyFeedbackInput.parse(input({ endedAt: "2026-10-08T22:59:59Z" })))).toBe(false);
+    expect(dailyFeedbackInput.safeParse(input({ awakeMinutes: -1 })).success).toBe(false);
+    expect(dailyFeedbackInput.safeParse(input({ interruptionCount: 1.5 })).success).toBe(false);
+    expect(dailyFeedbackInput.safeParse(input({ startedAt: "2026-10-07T22:00:00Z" })).success).toBe(false);
+    const midday = dailyFeedbackInput.parse({ ...input(), kind: "midday",
+      capturedAt: "2026-10-09T05:59:59Z", restingEstimateKcal: 1800 });
+    expect(validHealthWindow(midday)).toBe(false);
+  });
   it("distinguishes goal completion from exact intake, preserves water above 2 L and missing data", async () => {
     const { db, d1 } = migratedD1();
     try {

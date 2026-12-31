@@ -66,7 +66,7 @@ struct SettingsView: View {
                         if requestingSleepAccess {
                             ProgressView("Requesting sleep access…").font(.footnote)
                         }
-                        Text("Optional. Shares the start and end times of recorded Apple Health sleep periods and daily minutes asleep with new feedback requests. Turning this off stops future sleep uploads. Previously shared summaries remain in your 00Food account.")
+                        Text("Optional. Shares recorded Apple Health sleep times, daily minutes asleep, and available totals for sleep stages, awake minutes, and interruptions with new feedback requests. Turning this off stops future sleep uploads. Previously shared summaries remain in your 00Food account.")
                             .font(.footnote).foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Review instructions").font(.subheadline.weight(.semibold))

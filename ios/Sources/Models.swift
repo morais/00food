@@ -341,6 +341,7 @@ struct DailyHealthDay: Codable {
     var sleepMinutes: Int? = nil
     var sleepPeriods: [DailySleepPeriod]? = nil
     var sleepPeriodsTruncated: Bool? = nil
+    var nightlySleep: NightlySleepSummary? = nil
 }
 
 struct DailyWorkoutSummary: Codable, Equatable {
@@ -358,6 +359,17 @@ struct DailySleepPeriod: Codable, Equatable {
     let endedAt: String
 
     static let maximumPerDay = 100
+}
+
+struct NightlySleepSummary: Codable, Equatable {
+    let startedAt: String
+    let endedAt: String
+    var awakeMinutes: Int?
+    var interruptionCount: Int?
+    var remMinutes: Int?
+    var coreMinutes: Int?
+    var deepMinutes: Int?
+    var unclassifiedMinutes: Int?
 }
 
 struct DailyHealthSharing {
@@ -380,6 +392,7 @@ struct DailyHealthSharing {
                 day.sleepMinutes = nil
                 day.sleepPeriods = nil
                 day.sleepPeriodsTruncated = nil
+                day.nightlySleep = nil
             }
             return day
         }
