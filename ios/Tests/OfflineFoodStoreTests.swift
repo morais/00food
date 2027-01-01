@@ -7,7 +7,7 @@ final class OfflineFoodStoreTests: XCTestCase {
         XCTAssertNotNil(UIImage(systemName: "fork.knife.circle.fill"))
     }
 
-    func testQueuedPhotoAndLogSurviveRestartInOrder() throws {
+    func testQueuedPhotoAndLogSurviveSessionRenewalInOrder() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let food = FoodItem(id: UUID().uuidString.lowercased(), name: "Rice bowl", serving: "1 bowl",
@@ -23,14 +23,35 @@ final class OfflineFoodStoreTests: XCTestCase {
                                            updatedAt: log.loggedAt)
         let photo = Data([0xff, 0xd8, 1, 2, 3, 0xff, 0xd9])
         let state = OfflineFoodState(
-            snapshot: FoodSnapshot(startedAt: log.loggedAt, profile: nil,
+            snapshot: FoodSnapshot(accountId: "account A", startedAt: log.loggedAt, profile: nil,
                                    foods: [food], logs: [log], estimations: [estimation]),
             operations: [.createFood(food), .log(log), .estimate(estimation, photo),
                          .clarifyEstimate(estimation.id, "clarification-id", "There is yogurt underneath")])
 
-        try OfflineFoodDisk.save(state, for: "account A token", in: directory)
+        let expiredToken = "expired account A token"
+        let renewedToken = "new account A token"
+        try OfflineFoodDisk.save(state, for: expiredToken, in: directory)
+        XCTAssertThrowsError(try OfflineFoodDisk.renewSession(from: expiredToken, to: "account B token",
+                                                               accountId: "account B", in: directory) { _ in
+            XCTFail("A different account must not replace the active token")
+        })
         XCTAssertNil(try OfflineFoodDisk.load(for: "account B token", in: directory))
-        let restored = try XCTUnwrap(OfflineFoodDisk.load(for: "account A token", in: directory))
+
+        XCTAssertThrowsError(try OfflineFoodDisk.renewSession(from: expiredToken, to: renewedToken,
+                                                               accountId: "account A", in: directory) { _ in
+            throw CocoaError(.fileWriteNoPermission)
+        })
+        XCTAssertEqual(try OfflineFoodDisk.load(for: expiredToken, in: directory)?.operations.count, 4)
+        XCTAssertNil(try OfflineFoodDisk.load(for: renewedToken, in: directory))
+
+        try OfflineFoodDisk.renewSession(from: expiredToken, to: renewedToken,
+                                         accountId: "account A", in: directory) { token in
+            XCTAssertEqual(token, renewedToken)
+            XCTAssertNotNil(try OfflineFoodDisk.load(for: expiredToken, in: directory))
+            XCTAssertNotNil(try OfflineFoodDisk.load(for: renewedToken, in: directory))
+        }
+        XCTAssertNil(try OfflineFoodDisk.load(for: expiredToken, in: directory))
+        let restored = try XCTUnwrap(OfflineFoodDisk.load(for: renewedToken, in: directory))
         XCTAssertEqual(restored.snapshot.logs.first?.loggedAt, log.loggedAt)
         XCTAssertEqual(restored.operations.count, 4)
         if case .createFood(let restoredFood) = restored.operations[0] {
@@ -48,7 +69,5 @@ final class OfflineFoodStoreTests: XCTestCase {
             XCTAssertEqual(clarificationId, "clarification-id")
             XCTAssertEqual(text, "There is yogurt underneath")
         } else { XCTFail("Clarification must replay after the estimate") }
-        try OfflineFoodDisk.clear(for: "account A token", in: directory)
-        XCTAssertNil(try OfflineFoodDisk.load(for: "account A token", in: directory))
     }
 }

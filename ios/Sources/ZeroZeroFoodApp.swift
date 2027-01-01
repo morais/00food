@@ -59,6 +59,9 @@ import SwiftUI
                         DailyFeedbackBackground.schedule(for: store)
                     }
                 }
+                .onChange(of: store.needsSignIn) { _, _ in
+                    DailyFeedbackBackground.schedule(for: store)
+                }
         }
         .backgroundTask(.appRefresh(DailyFeedbackBackground.identifier)) {
             await DailyFeedbackBackground.refresh(store: store, health: health)

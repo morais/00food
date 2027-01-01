@@ -17,7 +17,7 @@ enum DailyFeedbackSchedule {
 
     static func schedule(for store: FoodStore, retry: Bool = false) {
         let taskIdentifier = identifier
-        let enabled = store.signedIn && store.dailyFeedbackEnabled
+        let enabled = store.signedIn && store.dailyFeedbackEnabled && !store.needsSignIn
         let logger = logger
         let earliestBeginDate = retry
             ? Date().addingTimeInterval(60 * 60)
@@ -40,7 +40,7 @@ enum DailyFeedbackSchedule {
     }
 
     static func refresh(store: FoodStore, health: HealthEnergy) async {
-        guard store.signedIn, store.dailyFeedbackEnabled else { return }
+        guard store.signedIn, store.dailyFeedbackEnabled, !store.needsSignIn else { return }
         // Submit the next request before doing work, in case iOS expires this run.
         schedule(for: store, retry: true)
         let accountToken = store.token
@@ -57,6 +57,10 @@ enum DailyFeedbackSchedule {
             logger.info("Daily feedback refresh completed; queued \(count) review requests")
             schedule(for: store)
         } catch {
+            if store.needsSignIn {
+                schedule(for: store)
+                return
+            }
             // Requests saved before interruption remain in the normal offline queue.
             logger.info("Daily feedback refresh deferred; it will retry later")
             schedule(for: store, retry: true)

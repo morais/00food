@@ -18,6 +18,7 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section("Account") {
+                    if store.needsSignIn { SessionRecoveryButton() }
                     Button("Your account") { showingAccount = true }
                     Button("Your details") { showingProfile = true }
                 }
@@ -25,12 +26,14 @@ struct SettingsView: View {
                     Text("Bring your own agent to estimate foods and help you review your day. ChatGPT Work is recommended for automatic responses through MCP Events.")
                         .font(.footnote).foregroundStyle(.secondary)
                     Button("Connect your agent & set up events") { showingAgentSetup = true }
-                    if let connectionError {
+                    if store.needsSignIn {
+                        Text("Sign in again to check your agent connections.").font(.footnote).foregroundStyle(.secondary)
+                    } else if let connectionError {
                         Text(connectionError).font(.footnote).foregroundStyle(.orange)
                     } else if store.hasLoadedConnections && store.connections.isEmpty {
                         Text("No connected agents yet.").foregroundStyle(.secondary)
                     }
-                    if connectionError == nil {
+                    if !store.needsSignIn && connectionError == nil {
                         ForEach(store.connections) { connection in
                             HStack(alignment: .top) {
                                 AgentConnectionDetails(connection: connection)
@@ -107,7 +110,7 @@ struct SettingsView: View {
             .sheet(isPresented: $showingAccount) { AccountView(onSignedOut: { dismiss() }) }
             .sheet(isPresented: $showingProfile) { ProfileView() }
             .sheet(isPresented: $showingDeveloper) { DeveloperView() }
-            .task {
+            .task(id: store.token) {
                 health.configureDietaryExport(accountId: store.accountId)
                 do { try await store.refreshConnections(force: true); connectionError = nil }
                 catch { connectionError = "Could not check current agent connections. Open setup and refresh to try again." }
@@ -170,6 +173,7 @@ private struct AccountView: View {
                     Section("Email") { Text(email).foregroundStyle(.secondary) }
                 }
                 Section {
+                    if store.needsSignIn { SessionRecoveryButton() }
                     Button("Sign out") {
                         Task {
                             do { try await store.signOut(); onSignedOut() }

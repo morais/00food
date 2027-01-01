@@ -20,11 +20,11 @@ struct RootView: View {
 
     private var responsePollingScope: AgentResponsePolling.Scope {
         .init(accountToken: store.token, active: scenePhase == .active,
-              online: !store.isOffline, requests: store.pendingAgentResponseKeys)
+              online: !store.isOffline && !store.needsSignIn, requests: store.pendingAgentResponseKeys)
     }
     private var pushScope: AgentResponsePush.Scope {
         .init(account: store.token, device: AgentResponsePush.shared.deviceToken,
-              active: scenePhase == .active, online: !store.isOffline)
+              active: scenePhase == .active, online: !store.isOffline && !store.needsSignIn)
     }
 
     private var widgetSnapshot: FoodWidgetSnapshot? {
@@ -48,6 +48,9 @@ struct RootView: View {
                     onboardingSession.finish()
                 })
                 .onAppear { onboardingSession.start() }
+                .safeAreaInset(edge: .top) {
+                    if store.needsSignIn { SessionRecoveryButton().padding(8) }
+                }
             }
             else { HomeView() }
         }
@@ -108,6 +111,14 @@ struct RootView: View {
         .onChange(of: store.dailyFeedbackEnabled) { _, enabled in
             if enabled { Task { await queueDailyFeedback() } }
         }
+        .onChange(of: store.needsSignIn) { wasRequired, isRequired in
+            if wasRequired && !isRequired && store.signedIn {
+                Task {
+                    try? await store.refreshConnections()
+                    await queueDailyFeedback()
+                }
+            }
+        }
         .onOpenURL { url in
             if let launch = FoodQuickLaunch(url: url) { FoodQuickActions.shared.pendingLaunch = launch }
         }
@@ -138,7 +149,7 @@ struct RootView: View {
     }
 
     private func queueDailyFeedback() async {
-        guard !feedbackSyncing, scenePhase == .active else { return }
+        guard !feedbackSyncing, scenePhase == .active, !store.needsSignIn else { return }
         feedbackSyncing = true
         defer { feedbackSyncing = false }
         do {
@@ -152,14 +163,19 @@ struct RootView: View {
         VStack(spacing: 16) {
             Image(systemName: store.isOffline ? "wifi.slash" : "arrow.triangle.2.circlepath")
                 .font(.largeTitle)
-            Text("Connect to load your foods").font(.title2.bold())
-            Text("Your account needs one successful sync on this iPhone before it can work offline.")
+            Text(store.needsSignIn ? "Sign in to load your foods" : "Connect to load your foods").font(.title2.bold())
+            Text(store.needsSignIn ? "Your 00Food session has ended." :
+                 "Your account needs one successful sync on this iPhone before it can work offline.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
             if let syncError = store.syncError {
                 Text(syncError).font(.footnote).foregroundStyle(.red)
             }
-            Button("Try again") { Task { try? await store.refresh(force: true) } }
-                .buttonStyle(.borderedProminent)
+            if store.needsSignIn {
+                SessionRecoveryButton().buttonStyle(.borderedProminent)
+            } else {
+                Button("Try again") { Task { try? await store.refresh(force: true) } }
+                    .buttonStyle(.borderedProminent)
+            }
             Button("Sign out") {
                 Task {
                     do { try await store.signOut() }
@@ -284,7 +300,7 @@ struct HomeView: View {
             GeometryReader { geometry in
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 24) {
-                        if showingSyncStatus && syncStatusRequested {
+                        if store.needsSignIn || (showingSyncStatus && syncStatusRequested) {
                             syncStatus
                         }
                         if store.hasLoadedConnections && store.connections.isEmpty {
@@ -395,17 +411,22 @@ struct HomeView: View {
 
     private var syncStatus: some View {
         HStack(spacing: 10) {
-            Image(systemName: store.isOffline ? "wifi.slash" : "arrow.triangle.2.circlepath")
+            Image(systemName: store.needsSignIn ? "person.crop.circle.badge.exclamationmark" :
+                  store.isOffline ? "wifi.slash" : "arrow.triangle.2.circlepath")
             VStack(alignment: .leading, spacing: 2) {
-                Text(store.isOffline ? "Offline · saved on this iPhone" :
+                Text(store.needsSignIn ? "Sync paused" : store.isOffline ? "Offline · saved on this iPhone" :
                      store.pendingSyncCount > 0 ? "\(store.pendingSyncCount) change(s) waiting to sync" : "Sync needs attention")
                     .font(.subheadline.weight(.medium))
-                if let syncError = store.syncError {
+                if store.needsSignIn && store.pendingSyncCount > 0 {
+                    Text("Changes saved on this iPhone").font(.caption).foregroundStyle(.secondary)
+                } else if let syncError = store.syncError {
                     Text(syncError).font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer()
-            if !store.isOffline {
+            if store.needsSignIn {
+                SessionRecoveryButton().font(.subheadline)
+            } else if !store.isOffline {
                 Button("Retry") { Task { try? await store.refresh(force: true) } }
                     .font(.subheadline)
             }

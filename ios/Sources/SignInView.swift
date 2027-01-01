@@ -3,10 +3,6 @@ import CryptoKit
 import SwiftUI
 
 struct SignInView: View {
-    @Environment(FoodStore.self) private var store
-    @State private var nonce = ""
-    @State private var busy = false
-    @State private var errorText: String?
     @State private var showingAgentSetup = false
 
     var body: some View {
@@ -32,33 +28,7 @@ struct SignInView: View {
                 Button("See how to connect your agent") { showingAgentSetup = true }
                     .font(.subheadline)
                 Spacer()
-                SignInWithAppleButton(.signIn, onRequest: { request in
-                    nonce = Self.makeNonce()
-                    request.requestedScopes = [.email]
-                    request.nonce = Self.hash(nonce)
-                }, onCompletion: { result in
-                    switch result {
-                    case .failure(let error): errorText = error.localizedDescription
-                    case .success(let authorization):
-                        guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
-                              let identityData = credential.identityToken,
-                              let codeData = credential.authorizationCode,
-                              let identityToken = String(data: identityData, encoding: .utf8),
-                              let code = String(data: codeData, encoding: .utf8), !nonce.isEmpty else {
-                            errorText = "Apple did not return a usable sign-in. Please try again."
-                            return
-                        }
-                        busy = true
-                        Task {
-                            defer { busy = false }
-                            do { try await store.signIn(identityToken: identityToken, code: code, nonce: nonce) }
-                            catch { errorText = error.localizedDescription }
-                        }
-                    }
-                })
-                .signInWithAppleButtonStyle(.black)
-                .frame(height: 52).disabled(busy)
-                if busy { ProgressView("Signing in…") }
+                AppleSignInControl()
                 Text("You choose your agent and what to share. Health history stays on your device unless you request daily feedback.")
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
@@ -67,9 +37,6 @@ struct SignInView: View {
             .frame(maxWidth: .infinity)
         }
         .sheet(isPresented: $showingAgentSetup) { AgentSetupView() }
-        .alert("Could not sign in", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: { Text(errorText ?? "") }
     }
 
     static func makeNonce() -> String {
@@ -80,5 +47,85 @@ struct SignInView: View {
     }
     static func hash(_ value: String) -> String {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+private struct AppleSignInControl: View {
+    @Environment(FoodStore.self) private var store
+    @State private var nonce = ""
+    @State private var busy = false
+    @State private var errorText: String?
+    var title: SignInWithAppleButton.Label = .signIn
+    var onSignedIn: () -> Void = {}
+
+    var body: some View {
+        VStack(spacing: 12) {
+            SignInWithAppleButton(title, onRequest: { request in
+                nonce = SignInView.makeNonce()
+                request.requestedScopes = [.email]
+                request.nonce = SignInView.hash(nonce)
+            }, onCompletion: complete)
+            .signInWithAppleButtonStyle(.black)
+            .frame(height: 52).disabled(busy)
+            if busy { ProgressView("Signing in…") }
+        }
+        .alert("Could not sign in", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(errorText ?? "") }
+    }
+
+    private func complete(_ result: Result<ASAuthorization, Error>) {
+        switch result {
+        case .failure(let error):
+            if (error as? ASAuthorizationError)?.code != .canceled { errorText = error.localizedDescription }
+        case .success(let authorization):
+            guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
+                  let identityData = credential.identityToken,
+                  let codeData = credential.authorizationCode,
+                  let identityToken = String(data: identityData, encoding: .utf8),
+                  let code = String(data: codeData, encoding: .utf8), !nonce.isEmpty else {
+                errorText = "Apple did not return a usable sign-in. Please try again."
+                return
+            }
+            let requestNonce = nonce
+            busy = true
+            Task {
+                defer { busy = false }
+                do {
+                    try await store.signIn(identityToken: identityToken, code: code, nonce: requestNonce)
+                    onSignedIn()
+                } catch { errorText = error.localizedDescription }
+            }
+        }
+    }
+}
+
+struct SessionRecoveryButton: View {
+    @State private var showingSignIn = false
+
+    var body: some View {
+        Button("Sign in again") { showingSignIn = true }
+            .sheet(isPresented: $showingSignIn) {
+                NavigationStack {
+                    ScrollView {
+                        VStack(spacing: 18) {
+                            Text("Use the same Apple account to resume syncing. Any changes waiting to sync are saved on this iPhone.")
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(.secondary)
+                            AppleSignInControl(title: .continue, onSignedIn: { showingSignIn = false })
+                        }
+                        .padding(28)
+                        .frame(maxWidth: 520)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .navigationTitle("Sign in again")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { showingSignIn = false }
+                        }
+                    }
+                }
+            }
     }
 }

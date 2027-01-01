@@ -97,12 +97,14 @@ struct AgentSetupView: View {
                          : "Return here after connecting and refresh. Connected means Claude can access the account you approved. Claude checks requests when you ask; this connection does not enable automatic background responses.")
                     if !store.signedIn {
                         Text("Sign in to 00Food before checking your agent connections.").foregroundStyle(.secondary)
+                    } else if store.needsSignIn {
+                        SessionRecoveryButton()
                     } else if let connectionError {
                         Text(connectionError).font(.footnote).foregroundStyle(.orange)
                     } else if store.hasLoadedConnections && store.connections.isEmpty {
                         Text("No connected agents yet. Finish step 1, then refresh here.").foregroundStyle(.secondary)
                     }
-                    if connectionError == nil {
+                    if !store.needsSignIn && connectionError == nil {
                         ForEach(store.connections) { connection in
                             AgentConnectionDetails(connection: connection, showEventSubscriptions: provider == .chatgpt)
                         }
@@ -115,7 +117,7 @@ struct AgentSetupView: View {
                             if refreshing { ProgressView() }
                         }
                     }
-                    .disabled(refreshing || !store.signedIn)
+                    .disabled(refreshing || !store.signedIn || store.needsSignIn)
                     Text(provider == .chatgpt
                          ? "Active subscriptions confirm that events are enabled. Your agent's response also depends on its instructions and availability."
                          : "Try asking: “Check my pending foods in 00Food and propose estimates for me to review.”")
@@ -137,7 +139,7 @@ struct AgentSetupView: View {
                     }
                 }
             }
-            .task { await refresh() }
+            .task(id: store.token) { await refresh() }
             .onChange(of: provider) { _, _ in copiedInstructions = false }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { Task { await refresh() } }
@@ -146,7 +148,7 @@ struct AgentSetupView: View {
     }
 
     private func refresh() async {
-        guard store.signedIn else { return }
+        guard store.signedIn, !store.needsSignIn else { return }
         guard !refreshing else { return }
         refreshing = true
         defer { refreshing = false }

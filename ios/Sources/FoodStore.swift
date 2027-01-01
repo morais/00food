@@ -7,6 +7,9 @@ struct FoodServiceError: LocalizedError {
     let message: String
     var status: Int? = nil
     var errorDescription: String? { message }
+
+    static let signInRequired = Self(message: "Sign in again on your iPhone to resume syncing.", status: 401)
+    static let sameAccountRequired = Self(message: "Use the Apple account you originally used with 00Food. Your saved changes are still on this iPhone.")
 }
 
 private struct ServerError: Decodable { var error: String }
@@ -59,6 +62,7 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
     var isSyncing = false
     var hasLoadedSnapshot = false
     private(set) var token: String
+    private(set) var needsSignIn = false
     private let baseURL: String
     private var operations: [OfflineFoodOperation] = []
     private var retryTask: Task<Void, Never>?
@@ -307,27 +311,54 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
     }
 
     func signIn(identityToken: String, code: String, nonce: String) async throws {
+        let previousToken = token
         let response: LoginResponse = try await call("/v1/auth/apple", method: "POST", body: [
             "identityToken": identityToken, "authorizationCode": code, "nonce": nonce,
         ], authenticated: false)
-        try Self.saveToken(response.token)
+        do {
+            guard token == previousToken else {
+                throw FoodServiceError(message: "The 00Food account changed. Please try again.")
+            }
+            if previousToken.isEmpty {
+                try Self.saveToken(response.token)
+            } else {
+                guard needsSignIn, accountId == nil || accountId == response.tenant.id else {
+                    throw FoodServiceError.sameAccountRequired
+                }
+                while isSyncing { try await Task.sleep(for: .milliseconds(100)) }
+                guard token == previousToken else {
+                    throw FoodServiceError(message: "The 00Food account changed. Please try again.")
+                }
+                try OfflineFoodDisk.renewSession(from: previousToken, to: response.token,
+                                                 accountId: response.tenant.id, saveToken: Self.saveToken)
+            }
+        } catch {
+            Self.queueRevocation(of: response.token)
+            Task { await revokePendingSessions() }
+            throw error
+        }
         token = response.token
+        needsSignIn = false
+        syncError = nil
         lastSnapshotAt = nil
         lastConnectionsAt = nil
-        apply(FoodSnapshot(startedAt: nil, profile: nil, foods: [], logs: [], estimations: []))
-        operations = []
-        hasLoadedSnapshot = false
+        snapshotTag = nil
         accountEmail = response.tenant.email
         accountId = response.tenant.id
         UserDefaults.standard.set(accountEmail, forKey: "accountEmail")
-        try await refresh(force: true)
+        if previousToken.isEmpty {
+            apply(FoodSnapshot(startedAt: nil, profile: nil, foods: [], logs: [], estimations: []))
+            try await refresh(force: true)
+        } else {
+            Task { try? await refresh(force: true) }
+        }
     }
 
     /// Syncs queued changes and reloads the snapshot. Without `force`, a call
     /// within `refreshInterval` of the last successful load is skipped unless
     /// local changes are waiting to sync.
     func refresh(force: Bool = false, quiet: Bool = false) async throws {
-        guard signedIn, !isSyncing else { return }
+        guard signedIn, !needsSignIn, !isSyncing else { return }
         if !force, operations.isEmpty, let last = lastSnapshotAt,
            Date().timeIntervalSince(last) < Self.refreshInterval { return }
         isSyncing = true
@@ -362,7 +393,7 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
                 return
             }
         } catch {
-            if Task.isCancelled { return }
+            if Task.isCancelled || needsSignIn { return }
             if Self.isConnectionError(error) {
                 if !quiet { isOffline = true }
                 scheduleRetry()
@@ -379,6 +410,7 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
         let previousCheck = lastSnapshotAt
         try await refresh(force: true, quiet: quiet)
         try Task.checkCancellation()
+        if needsSignIn { throw FoodServiceError.signInRequired }
         if lastSnapshotAt == previousCheck || isOffline || syncError != nil || pendingSyncCount > 0 {
             throw FoodServiceError(message: "Daily feedback is waiting for a successful sync")
         }
@@ -561,19 +593,27 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
             throw FoodServiceError(message: "Sync is finishing. Try signing out again in a moment.")
         }
         guard operations.isEmpty else {
+            if needsSignIn { throw FoodServiceError.signInRequired }
             throw FoodServiceError(message: "\(operations.count) change(s) are waiting to sync. Connect to the internet before signing out so they are not lost.")
         }
-        do {
-            let _: OKResponse = try await call("/v1/auth/logout", method: "POST")
-        } catch let error as FoodServiceError where error.status == 401 {
-            // The server already considers this session ended.
-        } catch {
-            Self.queueRevocation(of: token)
+        let session = token
+        if !needsSignIn {
+            do {
+                let _: OKResponse = try await call("/v1/auth/logout", method: "POST", bearer: session)
+            } catch let error as FoodServiceError where error.status == 401 {
+                // The server already considers this session ended.
+            } catch {
+                Self.queueRevocation(of: session)
+            }
         }
-        try OfflineFoodDisk.clear(for: token)
+        guard session == token, operations.isEmpty else {
+            throw FoodServiceError(message: "Your account or saved changes were updated. Try signing out again after syncing.")
+        }
+        try OfflineFoodDisk.clear(for: session)
         Self.deleteToken()
         if let accountId { Self.forgetAccountDefaults(accountId) }
         token = ""
+        needsSignIn = false
         accountEmail = nil
         accountId = nil
         startedAt = nil
@@ -606,6 +646,7 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
         Self.deleteToken()
         if let accountId { Self.forgetAccountDefaults(accountId) }
         token = ""
+        needsSignIn = false
         accountEmail = nil
         accountId = nil
         startedAt = nil
@@ -833,13 +874,14 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
             throw FoodServiceError(message: "Server address is missing")
         }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let tag = snapshotTag?.token == token && hasLoadedSnapshot ? snapshotTag?.etag : nil
+        let session = try activeSessionToken()
+        request.setValue("Bearer \(session)", forHTTPHeaderField: "Authorization")
+        let tag = snapshotTag?.token == session && hasLoadedSnapshot ? snapshotTag?.etag : nil
         if let tag { request.setValue(tag, forHTTPHeaderField: "If-None-Match") }
         let (data, response) = try await URLSession.shared.data(for: request)
         let etag = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "ETag")
-        if tag != nil, (response as? HTTPURLResponse)?.statusCode == 304 { return (nil, etag ?? tag) }
-        try check(response, data: data)
+        try check(response, data: data, session: session, allowsNotModified: tag != nil)
+        if (response as? HTTPURLResponse)?.statusCode == 304 { return (nil, etag ?? tag) }
         return (try JSONDecoder().decode(FoodSnapshot.self, from: data), etag)
     }
 
@@ -851,7 +893,8 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
-        if authenticated { request.setValue("Bearer \(bearer ?? token)", forHTTPHeaderField: "Authorization") }
+        let session = authenticated && bearer == nil ? try activeSessionToken() : nil
+        if let credential = bearer ?? session { request.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization") }
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -860,7 +903,7 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
             request.httpBody = raw.body
         }
         let (data, response) = try await URLSession.shared.data(for: request)
-        try check(response, data: data)
+        try check(response, data: data, session: session)
         return try JSONDecoder().decode(T.self, from: data)
     }
 
@@ -881,8 +924,24 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
         return (body, "multipart/form-data; boundary=\(boundary)")
     }
 
-    private func check(_ response: URLResponse, data: Data) throws {
+    private func activeSessionToken() throws -> String {
+        guard signedIn, !needsSignIn else { throw FoodServiceError.signInRequired }
+        return token
+    }
+
+    private func check(_ response: URLResponse, data: Data, session: String?, allowsNotModified: Bool = false) throws {
+        if let session, session != token {
+            throw FoodServiceError(message: "The 00Food session changed. Please try again.")
+        }
         guard let http = response as? HTTPURLResponse else { throw FoodServiceError(message: "No server response") }
+        if http.statusCode == 401, session != nil {
+            needsSignIn = true
+            syncError = nil
+            retryTask?.cancel()
+            retryTask = nil
+            throw FoodServiceError.signInRequired
+        }
+        if allowsNotModified, http.statusCode == 304 { return }
         guard (200..<300).contains(http.statusCode) else {
             let detail = (try? JSONDecoder().decode(ServerError.self, from: data).error) ?? "Server error (\(http.statusCode))"
             throw FoodServiceError(message: detail, status: http.statusCode)
@@ -927,12 +986,15 @@ private struct ConnectionsResponse: Decodable { var connections: [MCPConnection]
     }
 
     private static func writeKeychain(_ service: String, _ value: String) -> Bool {
-        deleteKeychain(service)
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: service,
-                                    kSecValueData as String: Data(value.utf8),
-                                    kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
-        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+                                    kSecAttrService as String: service]
+        let attributes: [String: Any] = [kSecValueData as String: Data(value.utf8),
+                                         kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            return SecItemAdd(query.merging(attributes) { _, value in value } as CFDictionary, nil) == errSecSuccess
+        }
+        return status == errSecSuccess
     }
 
     private static func deleteKeychain(_ service: String) {

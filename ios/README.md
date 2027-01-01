@@ -6,6 +6,8 @@ SwiftUI app for iPhone, built with Xcode 27 and XcodeGen. The app and widget tar
 
 After the first successful sign-in and sync, the app opens from an on-device snapshot without a connection. Saved foods, manual foods, logs, deletions, profile edits, and new estimate requests (including their photos) are saved locally and replayed in order when the connection returns. The original meal date and time are preserved. A status strip shows queued changes and sync errors. Sign-out waits until queued changes have synced, so it cannot silently discard them. Initial Apple sign-in, agent estimation and review, account deletion, and MCP connection management require a connection. Apple Health reads work on device; the widget uses the latest local app snapshot.
 
+When the server rejects an app session, the status strip and Settings offer **Sign in again**. Cached foods and offline logging remain available. Signing in with the same Apple account resumes sync and sends queued changes, including estimate photos. Agent connections use separate credentials.
+
 ```sh
 cp project.yml.sample project.yml
 # Set your Apple team, bundle ID, and FoodServerBaseURL in project.yml.
